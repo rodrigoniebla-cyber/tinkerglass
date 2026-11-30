@@ -94,8 +94,10 @@ to see what a pack will look like.
 ./tg dev push osd_fonts --experimental     # reload the UI (no reboot)
 ```
 
-Verification needs an aircraft sending OSD: without one the goggles never ask for an atlas, so the
-mod logs `ready: …` and nothing else.
+Verified on the goggles with an aircraft sending OSD: the overlay draws in the pack's typeface and
+DJI's own UI stays as it is. Without an aircraft the goggles never ask for an atlas — the mod then
+logs `ready: …` and nothing else — and note that when they do ask, they load **both** canvases
+(BFAuto and BFHD) even with a single canvas selected, so a pack has to carry all four sheets.
 
 The bundled art is redistributed under GPL-3.0 (`LICENSE-GPL3.txt`): INAV's character set from
 inav-configurator and Betaflight's from betaflight-configurator, both `resources/osd`.
