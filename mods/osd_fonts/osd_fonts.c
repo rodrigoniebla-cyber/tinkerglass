@@ -330,6 +330,8 @@ static struct {                         /* the resolved layers, per canvas */
 } g_side[2];
 
 static const tg_host *H;
+static const tg_display_api *g_display;   /* core.display, for ui_post */
+static void *g_view;                      /* the DisplayPort view, as of its last config change */
 static int g_enabled;
 static unsigned g_served;
 
@@ -544,6 +546,26 @@ __attribute__((visibility("default"))) void *EwLoadResource(const void *res, con
     return real(res, vmt);
 }
 
+/* The view is the only thing that knows which atlas is active, and it re-reads it through
+ * DuDisplayPortView_setConfig - which its own change handler calls. We never need to create one:
+ * the UI calls the handler on every config change, so this wrapper just remembers the instance. */
+__attribute__((visibility("default"))) void DuDisplayPortView_onConfigChanged(void *view) {
+    static void (*real)(void *);
+    if (!real) real = (void (*)(void *))dlsym(RTLD_NEXT, "DuDisplayPortView_onConfigChanged");
+    __atomic_store_n(&g_view, view, __ATOMIC_RELEASE);
+    if (real) real(view);
+}
+
+/* on the UI thread (EwLoadResource and every Embedded Wizard call must stay there): ask the view to
+ * re-read its atlas, which now answers with the new pack - a new XBmpRes, so the resource cache
+ * misses and the frames are decoded again instead of being served from the old surfaces */
+static void reload_on_ui(void *arg) {
+    (void)arg;
+    void *view = __atomic_load_n(&g_view, __ATOMIC_ACQUIRE);
+    void (*real)(void *) = (void (*)(void *))dlsym(RTLD_NEXT, "DuDisplayPortView_onConfigChanged");
+    if (view && real) real(view);
+}
+
 /* ---- settings ------------------------------------------------------------------ */
 
 static const char *const NATIVE[2] = { "betaflight", "inav" };
@@ -610,15 +632,19 @@ static void apply_config(void) {
 
 __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
     H = host;
+    g_display = H->service_get(TG_SERVICE_DISPLAY, 2);
     apply_config();
     return 0;
 }
 
-/* Live, so a new choice costs no UI restart. An atlas that is already loaded cannot be swapped
- * under the engine (it decoded our frames into surfaces), so the change shows up the next time the
- * goggles build the DisplayPort view: the next OSD session, or after switching the Canvas setting
- * in the goggles' menu. */
+/* Live: no UI restart, and the overlay changes on the next frame - the mod hands the view a new
+ * atlas (see reload_on_ui). Until the view has been seen once, the change lands with the next OSD
+ * session instead. */
 __attribute__((visibility("default"))) void tg_mod_changed(int what) {
     if (!(what & (TG_CHANGED_CONFIG | TG_CHANGED_DATA))) return;
     apply_config();
+    if (!g_enabled) return;
+    if (!g_display || g_display->ui_post(reload_on_ui, NULL) < 0 ||
+        !__atomic_load_n(&g_view, __ATOMIC_ACQUIRE))
+        TG_LOG(H, TG_INFO, "the overlay picks this up with the next OSD session");
 }
