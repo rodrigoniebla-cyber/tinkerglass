@@ -135,8 +135,7 @@ static const char *const ATLAS_NAMES[ATLASES] = {
     "MxDisplayPortINAVHDFont", "MxDisplayPortINAVAutoFont",
 };
 
-static struct {
-    void *stock;                       /* the stock descriptor, for identity */
+typedef struct {
     ew_entry entry;
     ew_variant variant;
     ew_bmp bmp;
@@ -144,7 +143,13 @@ static struct {
     unsigned short mapping[2];
     unsigned int clut[1];
     int built;
-} g_at[ATLASES];
+} atlas;
+
+/* One block per loaded file, never freed: the engine keeps the XBmpRes pointer we hand it, so a
+ * new file must not overwrite the struct an old object may still point at. */
+static const void *g_stock[ATLASES];
+static int g_stock_ready;
+static atlas *g_at;
 
 static const tg_host *H;
 static int g_enabled;
@@ -197,17 +202,17 @@ __attribute__((visibility("default"))) void *EwLoadResource(const void *res, con
     if (!real) real = (void *(*)(const void *, const void *))dlsym(RTLD_NEXT, "EwLoadResource");
     if (!real) return 0;
 
-    if (g_enabled && res) {
-        if (!resolved) {
-            resolved = 1;
+    if (g_enabled && res && g_at) {
+        if (!g_stock_ready) {
+            g_stock_ready = 1;
             for (int i = 0; i < ATLASES; i++) {
-                g_at[i].stock = dlsym(RTLD_NEXT, ATLAS_NAMES[i]);
-                if (!g_at[i].stock)
-                    TG_LOG(H, TG_WARN, "%s not found; that atlases stays DJI's", ATLAS_NAMES[i]);
+                g_stock[i] = dlsym(RTLD_NEXT, ATLAS_NAMES[i]);
+                if (!g_stock[i])
+                    TG_LOG(H, TG_WARN, "%s not found; that atlas stays DJI's", ATLAS_NAMES[i]);
             }
         }
         for (int i = 0; i < ATLASES; i++) {
-            if (!g_at[i].stock || g_at[i].stock != res) continue;
+            if (!g_stock[i] || g_stock[i] != res) continue;
             build_atlas(i);
             if (g_at[i].built && g_at[i].bmp.name) {
                 if (!(++g_served & 15)) TG_LOG(H, TG_INFO, "atlases served: %u", g_served);
@@ -250,8 +255,15 @@ static void apply_config(void) {
         TG_LOG(H, TG_WARN, "%s: not a usable atlas file; DJI's atlases stay", path);
         return;
     }
-    /* The engine keeps pointers into the previous file; it is small and bounded, so drop it
-     * instead of risking a use-after-free (only reachable by changing the setting). */
+    atlas *fresh = calloc(ATLASES, sizeof *fresh);       /* what the engine will point at */
+    if (!fresh) {
+        g_enabled = 0;
+        TG_LOG(H, TG_WARN, "out of memory; DJI's atlases stay");
+        return;
+    }
+    /* The previous file and its structs stay allocated: an object built around them may still be
+     * drawn (reachable only by changing the setting with an OSD on screen). */
+    g_at = fresh;
     g_enabled = 1;
     TG_LOG(H, TG_INFO, "ready: %s, %d sheets", path, g_sheets);
 }
@@ -267,6 +279,5 @@ __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
 __attribute__((visibility("default"))) void tg_mod_changed(int what) {
     if (what != TG_CHANGED_CONFIG) return;
     g_enabled = 0;
-    for (int i = 0; i < ATLASES; i++) g_at[i].built = 0;
     apply_config();
 }
