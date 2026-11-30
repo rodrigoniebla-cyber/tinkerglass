@@ -12,18 +12,18 @@ stock one:
     INAVAuto 704x2112   16 x 32 cells of 44x66   same
 
 Glyphs come from a character set in one of two formats, both GPL-3.0 art (as the osdfont mod
-bundles too): INAV's 24x36 PNGs (`--inav`, the digital OSD set of inav-configurator) or
-Betaflight's MAX7456 set (`--bf`, the 16x16 page PNG of betaflight-configurator, 12x18 per
-glyph). Each set is placed by meaning: the BF-coded sheet wants Betaflight's symbol codes and the
+bundles too): INAV's digital OSD PNGs at their native 36x54 (`--inav`, which is the HD cell, so
+the HD sheets are 1:1 and crisp) or Betaflight's MAX7456 set (`--bf`, a .mcm from
+betaflight-configurator, 12x18 per glyph). Each set is placed by meaning: the BF-coded sheet wants Betaflight's symbol codes and the
 INAV-coded one INAV's, so a set that is not native to a sheet goes through DJI_TO_INAV (or its
 inverse). Betaflight's 12x18 art is one bit per pixel and therefore upscaled by an integer
-factor, INAV's 24x36 art is antialiased and scaled to 1.5x (HD) / 1.833x (Auto); text sits on
-the stock baseline (y=42 of 54, y=51 of 66) so the OSD layout does not move.
+factor; INAV's art is antialiased and placed 1:1 on HD, 1.222x on Auto. Text sits on the stock
+baseline (y=42 of 54, y=51 of 66) so the OSD layout does not move.
 
 Pixel data is EW-compressed, the format the engine decodes: stock streams are LZW, and `lzw_encode`
 writes the same thing; every stream is decoded again with `lzw_decode` before it is saved.
 
-    gen_dpf.py --inav <inav-configurator>/resources/osd/digital/default/24x36 \
+    gen_dpf.py --inav <inav-configurator>/resources/osd/digital/default \
                   --out assets/inav.dpf --preview /tmp/bfhd.png
     gen_dpf.py --inav <...> --ttf ../../device/lib/ui/font/AtkinsonHyperlegible-Regular.ttf \
                   --out assets/atkinson.dpf
@@ -44,7 +44,8 @@ SHEETS = {
     "MxDisplayPortINAVAutoFont": (44, 66, 16, 32),
 }
 BASELINE = {54: 42, 66: 51}           # measured on the stock sheets
-TEXT = set(range(0x20, 0x60))         # ASCII slots (uppercase only, as in the stock sheets)
+TEXT_LO, TEXT_HI = 0x20, 0x5F
+TEXT = set(range(TEXT_LO, TEXT_HI + 1))   # ASCII slots (uppercase only, as in the stock sheets)
 # In INAV's set these codes are symbols, not punctuation: draw those text slots from the TTF.
 INAV_NOT_TEXT = {0x22, 0x24, 0x27}
 
@@ -176,19 +177,47 @@ def lzw_decode(stream: bytes, expect: int) -> bytes:
 # draws (CAPS), so text is the same optical size as stock on both canvases.
 
 class Inav:
-    """INAV's 24x36 digital OSD set: one PNG per code, antialiased, 22 px cap."""
+    """INAV's digital OSD set: one PNG per code, antialiased.
 
-    cell = (24, 36, 30)
-    #                                         ^ last ink row of a baseline glyph
-    cap = 22
-    smooth = True                    # antialiased art: resample
+    inav-configurator ships the same set at three sizes, 12x18, 24x36 and **36x54** - and 36x54
+    is exactly the HD cell, so pass the set's parent directory and the largest size is used at
+    1:1 for the HD sheets (no resampling at all, which is what made the first packs blurry: the
+    24x36 art upscaled by 1.18). The Auto cell (44x66) is 1.222x, the same step stock uses.
+    """
+
+    smooth = True                    # antialiased art: resample when it is not 1:1
     text_symbols = INAV_NOT_TEXT     # slots where this set has a symbol, not punctuation
 
-    def __init__(self, directory: Path):
-        self.dir = directory
+    def __init__(self, directory: Path, target: int = 36):
+        # a set directory (".../default") holds 12x18/24x36/36x54; a size directory holds the PNGs
+        sizes = {p.name for p in directory.iterdir() if p.is_dir()}
+        pick = [d for d in ("36x54", "24x36", "12x18") if d in sizes]
+        if pick:
+            self.dir = directory / pick[0]
+            w, h = (int(x) for x in pick[0].split("x"))
+        else:
+            self.dir = directory
+            w, h = self._measure(directory, target)
+        self.cell = (w, h, self._baseline())
+
+    def _measure(self, directory: Path, target: int) -> tuple:
+        """The art's cell size: the most common PNG size in the directory."""
+        sizes = {}
+        for p in sorted(directory.glob("*.png"))[:64]:
+            sizes[Image.open(p).size] = sizes.get(Image.open(p).size, 0) + 1
+        if not sizes:
+            raise SystemExit(f"{directory}: no glyph PNGs")
+        best = max(sizes, key=sizes.get)
+        return best
+
+    def _baseline(self) -> int:
+        """Last ink row of a baseline glyph, measured on '.' (it rests on the baseline)."""
+        img = self.glyph(0x2E)
+        box = img.getchannel("A").point(lambda v: 255 if v > 60 else 0).getbbox() if img else None
+        return box[3] - 1 if box else int(self.cell[1] * 5 / 6)
 
     def scale_for(self, cw: int, target_cap: float):
-        return target_cap / self.cap
+        return cw / self.cell[0]         # 1.0 for HD, 1.222 for Auto
 
     def code_for(self, code: int, inav_coded: bool):
         if inav_coded:
@@ -297,7 +326,7 @@ class Ttf:
 
 # Ink height of an uppercase letter in the stock sheets, and the row text rests on: measured on
 # them - BF 28/34 px, INAV 26/32 px, baseline 42 / 51 px.
-CAPS = {"BF": {54: 28, 66: 34}, "INAV": {54: 26, 66: 32}}
+CAPS = {"BF": {54: 28, 66: 34}, "INAV": {54: 32, 66: 39}}
 
 
 def place(sheet, img, code, cw, ch, src, target_cap):
@@ -327,13 +356,23 @@ def place(sheet, img, code, cw, ch, src, target_cap):
     sheet.alpha_composite(img, (max(x0, x), min(max(y0, y), y0 + ch - h)))
 
 
-def build(name, sources, ttf, target_cap):
+def build(name, sources, ttf, target_cap, layer="all"):
+    """One sheet. `layer` keeps only the ASCII cells ("text") or only the symbols ("icons"), which
+    is how a typeface and a symbol set stay independent (osd_fonts.c composes them at load).
+
+    A text layer is stored **sparse**: only the four rows that hold codes 0x20-0x5F, so its sheet is
+    16 x 4 cells instead of 16 x 10 (BF) or 16 x 32 (INAV) - that is 10-30x less pixel data, and
+    the loader knows a 4-row sheet is a text layer.
+    """
     cw, ch, cols, rows = SHEETS[name]
-    sheet = Image.new("RGBA", (cw * cols, ch * rows), (255, 255, 255, 0))
     inav_coded = "INAV" in name
+    first, nrows = (TEXT_LO, 4) if layer == "text" else (0, rows)
+    sheet = Image.new("RGBA", (cw * cols, ch * nrows), (255, 255, 255, 0))
     # a set fills the sheets whose code space it is native to; without it, the other set is mapped
     src = sources["INAV" if inav_coded else "BF"] or sources["BF" if inav_coded else "INAV"]
-    for code in range(cols * rows):
+    for code in range(first, first + 16 * nrows):
+        if layer == "icons" and code in TEXT:
+            continue
         src_code = src.code_for(code, inav_coded)
         img, owner = None, src
         if code in TEXT:
@@ -348,19 +387,22 @@ def build(name, sources, ttf, target_cap):
                 img = src.glyph(src_code)
         elif src_code is not None:
             img = src.glyph(src_code)
-        place(sheet, img, code, cw, ch, owner, target_cap)
+        place(sheet, img, code - first, cw, ch, owner, target_cap)
     return sheet
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--inav", type=Path,
-                    help="INAV 24x36 art (inav-configurator resources/osd/digital/default/24x36)")
+                    help="INAV digital OSD set (inav-configurator resources/osd/digital/default)")
     ap.add_argument("--bf", type=Path,
                     help="Betaflight .mcm font (betaflight-configurator resources/osd/1/)")
     ap.add_argument("--ttf", type=Path, help="draw the ASCII slots with this font instead")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--preview", type=Path, help="also write the BF HD sheet as PNG")
+    ap.add_argument("--layer", choices=("all", "text", "icons"), default="all",
+                    help="all: a complete pack; text/icons: only those cells, for the mod to "
+                         "combine a typeface with a symbol set (assets/text-*.dpf, icons-*.dpf)")
     a = ap.parse_args()
     if not a.inav and not a.bf:
         ap.error("give at least one character set: --inav <dir> and/or --bf <font.mcm>")
@@ -370,14 +412,19 @@ def main():
     # draw time; give it the INAV set when available, else Betaflight's.
     ttf = Ttf(a.ttf, sources["INAV"] or sources["BF"]) if a.ttf else None
 
-    head = bytearray(b"DPF1" + struct.pack("<HH", 1, len(SHEETS)))
+    # a text layer is the same art for both canvases, so it only carries the two BF sheets (the
+    # loader falls back to them for the INAV descriptors, whose ASCII cells are the same)
+    wanted = [n for n in SHEETS if a.layer != "text" or "BF" in n]
+    head = bytearray(b"DPF1" + struct.pack("<HH", 1, len(wanted)))
     body = bytearray()
-    off = len(head) + 64 * len(SHEETS)
-    for name, (cw, ch, cols, rows) in SHEETS.items():
+    off = len(head) + 64 * len(wanted)
+    for name in wanted:
+        cw, ch, cols, rows = SHEETS[name]
         cap = CAPS["INAV" if "INAV" in name else "BF"][ch]
         if ttf:
             ttf.prepare(cap, cw - 6)
-        sheet = build(name, sources, ttf, cap)
+        sheet = build(name, sources, ttf, cap, a.layer)
+        rows = sheet.height // ch
         px = bytearray()
         data = sheet.tobytes()                   # RGBA
         # Stock streams are straight alpha (e.g. 239,239,239,221): the engine premultiplies when

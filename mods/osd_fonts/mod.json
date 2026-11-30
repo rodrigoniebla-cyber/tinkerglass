@@ -2,9 +2,9 @@
   "schema": 2,
   "id": "osd_fonts",
   "name": "OSD overlay font",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "summary": "Choose the typeface of the flight controller's OSD (Betaflight / INAV overlay).",
-  "description": "The overlay a Betaflight or INAV flight shows is drawn by the goggles from four bitmap font atlases (MxDisplayPortBF/INAV HD/Auto). This mod serves its own sheets in their place, so the whole overlay - numbers, units and every symbol the FC can send - takes a different typeface. Bundled: DJI's own (default), INAV's 24x36 set, and Betaflight's MAX7456 set, which covers the symbols INAV has no counterpart for (artificial-horizon bars, progress bar, the sixteen arrows). Your own font is converted in the app to a .dpf atlas and uploaded. The goggles' own UI, its icons and its OSD text faces are not touched, and nothing is written to disk, so switching back to DJI's is exact.",
+  "description": "The overlay a Betaflight or INAV flight shows is drawn by the goggles from four bitmap font atlases (MxDisplayPortBF/INAV HD/Auto). This mod serves its own sheets in their place, and takes the typeface (the ASCII cells) and the symbols (units, batteries, arrows, artificial horizon) from independent sources: INAV's HD character set, Betaflight's MAX7456 fonts (betaflight, clarity, default, bold, digital, large, extra_large, vision, impact, impact_mini), a hyperlegible TTF, or your own font converted in the app - and, for the symbols, DJI's own art. 'auto' keeps each canvas in its own set. The goggles' own UI, its icons and its OSD text faces are not touched, and nothing is written to disk, so switching back to DJI's is exact.",
   "license": "AGPL-3.0-or-later",
   "experimental": true,
   "default": false,
@@ -22,26 +22,48 @@
     "assets/*.dpf"
   ],
   "data": {
-    "font": {
-      "label": "Overlay font file",
+    "pack": {
+      "label": "Your own typeface (.dpf)",
       "accept": ".dpf,application/octet-stream",
       "file": "osd_fonts.dpf",
-      "max_kb": 2048,
-      "help": "Converted in the app; it holds all four overlay sheets."
+      "max_kb": 512,
+      "help": "Made in the app from a TTF; font=uploaded serves it, the symbols still come from icons."
     }
   },
   "config": {
     "font": {
       "type": "enum",
-      "label": "Overlay font",
-      "default": "dji",
+      "label": "Overlay typeface",
+      "default": "auto",
+      "live": true,
       "options": [
+        "auto",
         "dji",
         "inav",
         "betaflight",
+        "clarity",
+        "default",
+        "bold",
+        "digital",
+        "large",
+        "vision",
         "atkinson",
         "uploaded"
-      ]
+      ],
+      "help": "auto = the canvas's own set (Betaflight's art on the BF canvas, INAV's on the INAV canvas)."
+    },
+    "icons": {
+      "type": "enum",
+      "label": "Overlay symbols",
+      "default": "auto",
+      "live": true,
+      "options": [
+        "auto",
+        "dji",
+        "inav",
+        "betaflight"
+      ],
+      "help": "auto = the canvas's own symbols; dji = DJI's own art with your typeface (nothing of it is stored)."
     }
   },
   "capabilities": [

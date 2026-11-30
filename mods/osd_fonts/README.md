@@ -6,56 +6,47 @@ shows (`410 MA/h/KM`, `fly mn`, `ALT 32 M`, `LQ`, `km/h`, the battery and the si
 That overlay is not text the goggles rasterise: it is a character grid drawn from four bitmap font
 atlases, `MxDisplayPort{BF,INAV}{HD,Auto}Font`. Each is a 16-column sheet of cells whose index is
 `code = row*16 + col`; which one is used depends on the goggles' *Canvas layout* (30×16 default,
-53×20 HD) and *FC type* (BF / INAV) settings. This mod serves its own sheets in their place:
+53×20 HD) and *FC type* (BF / INAV) settings. This mod serves its own sheets in their place.
 
-- **fonts** — the UI asks for the active atlas with `EwLoadResource(descriptor, vmt)`, so the mod
-  interposes that one function and hands the engine an object built from our sheet. Everything
-  else passes through, so `font=dji` (and every resource that is not an atlas) is untouched.
-- **nothing else** — the goggles' own UI, its OSD icons and the four `DuFontOSD*` text faces are
-  not involved. For those, see the `osdfont` mod (same series), which changes only the typeface.
+**The typeface and the symbols are two settings.** A sheet holds the ASCII cells (0x20–0x5F) and
+the symbol cells (units, batteries, arrows, artificial horizon); the mod takes the first from the
+text layer and everything else from the icons layer, and composes them when the goggles ask for an
+atlas. That is why the two choices do not multiply into files.
 
-| `font=` | Source | Licence |
+| `font=` | Text from | Licence |
 |---|---|---|
-| `dji` (default) | nothing served — byte-identical to stock | — |
-| `inav` | INAV's 24×36 character set | GPL-3.0 (bundled with its licence text) |
-| `betaflight` | Betaflight's MAX7456 set on the BF canvas, INAV's on the INAV canvas | GPL-3.0 |
-| `atkinson` | Atkinson Hyperlegible text, INAV's symbols | SIL OFL 1.1 / GPL-3.0 |
-| `uploaded` | `data/osd_fonts/osd_fonts.dpf`, written by the app | user's |
+| `auto` (default) | the canvas's own set: Betaflight's art on the BF canvas, INAV's on the INAV canvas | GPL-3.0 |
+| `inav` | INAV's digital OSD set, 36×54 native (1:1 on HD, 1.222× on Auto) | GPL-3.0 |
+| `betaflight`, `clarity`, `default`, `bold`, `digital`, `large`, `vision` | Betaflight's MAX7456 fonts, 12×18 at an integer 3× | GPL-3.0 |
+| `atkinson` | Atkinson Hyperlegible, rasterised at DJI's cap | SIL OFL 1.1 |
+| `uploaded` | your own font, converted in the app | user's |
+| `dji` | DJI's own typeface, read from the running UI (nothing of it is stored) | — |
 
-`inav` and `betaflight` differ in the **BF canvas**: Betaflight's overlay is drawn from the
-symbols of Betaflight's own character set, so `betaflight` takes that art 1:1 (156 of the 157
-cells DJI draws) while `inav` has to map its art by meaning and leaves what INAV has no
-counterpart for empty — the nine artificial-horizon bars, the progress-bar pieces and the sixteen
-direction arrows. The INAV canvas is the same in both, because that is the canvas an INAV flight
-controller draws on.
+| `icons=` | Symbols from |
+|---|---|
+| `auto` (default) | the canvas's own set |
+| `betaflight` / `inav` | that set's symbols, on both canvases (mapped by meaning) |
+| `dji` | DJI's own art, read from the running UI — nothing of it is redistributed |
+| `dji` + `font=dji` | nothing served: the OSD stays exactly stock |
 
-Betaflight's art is 12×18, so it can only be scaled by an integer factor and its cap comes out at
-24 px against DJI's 28 (HD) — crisp and pixel-exact, a little smaller. INAV's 24×36 art is
-antialiased, so it is scaled to DJI's cap (26 px HD / 32 px Auto) and looks the same size as stock.
+`font=auto icons=auto` is what a flight wants and the default. Betaflight's 12×18 art is one bit
+per pixel, so it can only be scaled by an integer factor: its cap comes out at 24 px against
+DJI's 28 (HD), crisp and a little smaller. INAV's art is antialiased and shipped at exactly the HD
+cell size, so it is placed 1:1 — the first packs upscaled the 24×36 art and looked soft.
 
-### How a sheet maps onto the stock one
+The goggles' own UI, its icons and its four `DuFontOSD*` text faces are not touched; for those see
+the `osdfont` mod (same series).
 
-`gen_dpf.py` writes a `.dpf` with all four sheets at exactly the stock sizes, so nothing else
-has to change: the renderer still scrolls one cell at a time, and every element keeps its place.
+### Changing it
 
-| Sheet | Size | Grid | Code space |
-|---|---|---|---|
-| `BFHD` | 576×540 | 16 × 10 of 36×54 | DJI OSD symbol codes 0x00–0x9F |
-| `BFAuto` | 704×660 | 16 × 10 of 44×66 | same |
-| `INAVHD` | 576×1728 | 16 × 32 of 36×54 | INAV font codes 0x00–0x1FF |
-| `INAVAuto` | 704×2112 | 16 × 32 of 44×66 | same |
+Both settings are **live**: a new choice costs no UI restart. An atlas that is already loaded
+cannot be swapped under the engine (it decoded our frames into surfaces), so the change shows up the
+next time the goggles build the DisplayPort view — the next OSD session, or right after switching
+the Canvas setting in the goggles' menu.
 
-Text sits on the stock baseline (y=42 of 54, 51 of 66) and is centred in its cell, so an element
-that is right-aligned stays right-aligned. The pixel streams are EW's own LZW, straight alpha,
-white ink — exactly the encoding the stock atlases use (for the two satellite frames the encoder
-reproduces DJI's stream byte for byte).
-
-Known gaps in `inav`: symbols DJI draws that INAV's set has no counterpart for — the nine
-artificial-horizon bars, the progress-bar pieces, the 16 direction arrows and the BF-specific
-half-screen AH plates — are left empty (in `betaflight` the BF canvas has them, and 0x22/0x24/0x27
-stay empty there because INAV's set holds a symbol instead of `" $ '`). DJI's own art is also
-opaque-white with a ~25 % black edge; ours is plain antialiased white, so text is slightly softer
-over bright video.
+In the app, the mod's card has the two dropdowns and a converter: pick any `.ttf`/`.otf`, it is
+rasterised into a text layer here (the goggles cannot rasterise a font) and uploaded as
+`uploaded`.
 
 ### Building an atlas
 
@@ -67,24 +58,27 @@ git -C inav-configurator sparse-checkout set resources/osd
 curl -LO https://raw.githubusercontent.com/betaflight/betaflight-configurator/master/resources/osd/1/betaflight.mcm
 ```
 
-Each set fills the canvas whose code space it is native to; `--bf` without `--inav` fills both
-with Betaflight's codes instead (the INAV canvas then only has what the code map covers).
-
 ```sh
-INAV=inav-configurator/resources/osd/digital/default/24x36
+INAV=inav-configurator/resources/osd/digital/default
 
-python3 mods/osd_fonts/gen_dpf.py --inav $INAV \
-    --out mods/osd_fonts/assets/inav.dpf
-
-python3 mods/osd_fonts/gen_dpf.py --inav $INAV --bf betaflight.mcm \
-    --out mods/osd_fonts/assets/betaflight.dpf
-
-python3 mods/osd_fonts/gen_dpf.py --inav $INAV \
+python3 mods/osd_fonts/gen_dpf.py --inav $INAV --layer text  --out mods/osd_fonts/assets/text-inav.dpf
+python3 mods/osd_fonts/gen_dpf.py --inav $INAV --layer icons --out mods/osd_fonts/assets/icons-inav.dpf
+python3 mods/osd_fonts/gen_dpf.py --bf betaflight.mcm --layer icons --out mods/osd_fonts/assets/icons-betaflight.dpf
+for f in betaflight clarity default bold digital large vision; do
+  python3 mods/osd_fonts/gen_dpf.py --bf $f.mcm --layer text --out mods/osd_fonts/assets/text-$f.dpf
+done
+python3 mods/osd_fonts/gen_dpf.py --inav $INAV --layer text \
     --ttf ../../device/lib/ui/font/AtkinsonHyperlegible-Regular.ttf \
-    --out mods/osd_fonts/assets/atkinson.dpf
+    --out mods/osd_fonts/assets/text-atkinson.dpf
 
-python3 mods/osd_fonts/test_dpf.py assets/betaflight.dpf   # parses like the mod, decodes every sheet
+python3 mods/osd_fonts/test_dpf.py assets/*.dpf    # parses like the mod, decodes every sheet
 ```
+
+`--layer text` writes a **sparse** layer: only the four rows that hold codes 0x20–0x5F, and only
+the two BF sheets (the ASCII cells are the same on both canvases, the loader falls back by cell
+size). That is 10–30× less pixel data than a full sheet — the whole asset set is ~520 KB.
+`--layer icons` writes the symbol cells of all four sheets. Without `--layer` you get a complete
+pack (what the app's converter does not produce; it makes a text layer).
 
 `gen_dpf.py --preview out.png` also writes the BF HD sheet as PNG, which is the quickest way
 to see what a pack will look like.
