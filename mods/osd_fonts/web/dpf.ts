@@ -154,3 +154,98 @@ export async function loadFontFace(file: File): Promise<string> {
   document.fonts.add(face);
   return family;
 }
+
+/** Decode an EW stream - the exact inverse of lzwEncode, transcribed from gen_dpf.py. */
+export function lzwDecode(stream: Uint8Array, expect: number): Uint8Array {
+  const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
+  const bits = Math.floor(stream.length / 4) * 32;
+  let pos = 0;
+  const read = (n: number): number => {
+    if (pos + n > bits) return -1;
+    let v = 0;
+    for (let i = 0; i < n; i++, pos++) v |= ((dv.getUint32((pos >> 5) * 4, true) >>> (pos & 31)) & 1) << i;
+    return v;
+  };
+  const out: number[] = [];
+  let table: number[][] = [], free = 0x102, width = 9, prev: number[] | null = null;
+  const reset = () => {
+    table = Array.from({ length: 258 }, (_, i) => (i < 256 ? [i] : []));
+    free = 0x102;
+    width = 9;
+    prev = null;
+  };
+  reset();
+  while (out.length < expect) {
+    const c = read(width);
+    if (c < 0 || c === 0x101) break;
+    if (c === 0x100) { reset(); continue; }
+    let entry: number[];
+    if (c < free) entry = table[c];
+    else if (c === free && prev) entry = [...prev, prev[0]];
+    else throw new Error(`bad code ${c} (free ${free})`);
+    out.push(...entry);
+    if (prev && free < 4096) {
+      table[free] = [...prev, entry[0]];
+      free++;
+      if (free === 1 << width && width < 12) width++;
+    }
+    prev = entry;
+  }
+  if (out.length !== expect) throw new Error(`decoded ${out.length} of ${expect} bytes`);
+  return Uint8Array.from(out);
+}
+
+export type Sheet = {
+  name: string; cw: number; ch: number; cols: number; rows: number;
+  w: number; h: number; rgba: Uint8Array;
+};
+
+/** Parse a .dpf into its sheets, pixels decoded. */
+export function readSheets(d: Uint8Array): Sheet[] {
+  if (new TextDecoder().decode(d.subarray(0, 4)) !== "DPF1") throw new Error("not a .dpf");
+  const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  const count = dv.getUint16(6, true);
+  const out: Sheet[] = [];
+  for (let i = 0; i < count; i++) {
+    const h = 8 + 64 * i;
+    const name = new TextDecoder().decode(d.subarray(h, h + 32)).replace(/\0+$/, "");
+    const cw = dv.getUint16(h + 32, true), ch = dv.getUint16(h + 34, true);
+    const w = dv.getUint16(h + 36, true), hh = dv.getUint16(h + 38, true);
+    const cols = dv.getUint16(h + 40, true), rows = dv.getUint16(h + 42, true);
+    const off = dv.getUint32(h + 44, true);
+    const end = i + 1 < count ? dv.getUint32(8 + 64 * (i + 1) + 44, true) : d.length;
+    out.push({ name, cw, ch, cols, rows, w, h: hh, rgba: lzwDecode(d.subarray(off, end), w * hh * 4) });
+  }
+  return out;
+}
+
+/** Draw a line of codes from a sheet, 2x, the way the overlay would. */
+export function drawRow(canvas: HTMLCanvasElement, sheet: Sheet, codes: number[], scale = 2): void {
+  const w = sheet.cw * codes.length;
+  const flat = document.createElement("canvas");
+  flat.width = w;
+  flat.height = sheet.ch;
+  const fctx = flat.getContext("2d")!;
+  const img = fctx.createImageData(w, sheet.ch);
+  const first = sheet.rows === 4 ? TEXT_LO : 0;
+  codes.forEach((code, i) => {
+    const idx = code - first;
+    const r = Math.floor(idx / 16), c = idx % 16;
+    for (let y = 0; y < sheet.ch; y++) {
+      for (let x = 0; x < sheet.cw; x++) {
+        const src = (((r * sheet.ch + y) * sheet.w) + c * sheet.cw + x) * 4;
+        const dst = (y * w + i * sheet.cw + x) * 4;
+        img.data[dst] = 255; img.data[dst + 1] = 255; img.data[dst + 2] = 255;
+        img.data[dst + 3] = sheet.rgba[src + 3];
+      }
+    }
+  });
+  fctx.putImageData(img, 0, 0);
+  canvas.width = w * scale;
+  canvas.height = sheet.ch * scale;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#101216";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(flat, 0, 0, canvas.width, canvas.height);
+}

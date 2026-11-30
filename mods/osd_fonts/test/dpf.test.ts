@@ -3,7 +3,7 @@
 // against an independent decoder here, and the header layout is checked field by field.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildDpf, lzwEncode, SHEETS } from "../web/dpf.ts";
+import { buildDpf, lzwEncode, readSheets, SHEETS } from "../web/dpf.ts";
 
 // gen_dpf.py's encoder is the reference (it reproduces DJI's own streams byte for byte); this is
 // the same 1 KB of input through it, so the browser's port has to produce exactly these bytes.
@@ -32,4 +32,18 @@ test("a text layer is two sparse sheets with 64-byte headers", () => {
   assert.equal(new TextDecoder().decode(d.subarray(8, 8 + 22)).replace(/\0+$/, ""), "MxDisplayPortBFHDFont");
   assert.equal(dv.getUint16(8 + 42, true), 4, "rows");
   assert.equal(dv.getUint32(8 + 44, true), 8 + 64 * 2, "first stream follows the headers");
+});
+
+test("a text layer reads back with its pixels", () => {
+  const sheets = SHEETS.map((s) => {
+    const rgba = new Uint8Array(s.cw * 16 * s.ch * 4 * 4);
+    for (let i = 3; i < rgba.length; i += 4) rgba[i] = (i >> 2) % 256;   // a ramp of coverage
+    return { name: s.name, cw: s.cw, ch: s.ch, w: s.cw * 16, h: s.ch * 4, rows: 4, rgba };
+  });
+  const back = readSheets(buildDpf(sheets));
+  assert.deepEqual(back.map((s) => s.name), SHEETS.map((s) => s.name));
+  assert.equal(back[0].rows, 4);
+  assert.equal(back[0].rgba.length, sheets[0].rgba.length);
+  for (let i = 3; i < back[0].rgba.length; i += 4) assert.equal(back[0].rgba[i], sheets[0].rgba[i], `alpha ${i}`);
+  assert.ok(back[0].rgba.every((v, i) => i % 4 !== 0 || v === 255), "ink is white");
 });

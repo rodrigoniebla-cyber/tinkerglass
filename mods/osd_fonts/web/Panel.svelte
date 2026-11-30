@@ -8,7 +8,8 @@
   // a text layer here (the goggles cannot rasterise a TTF: the .dpf holds the finished cells).
   import { app } from "#web/app.svelte.ts";
   import type { Manifest } from "#core/manifest.ts";
-  import { fontToTextLayer, loadFontFace } from "./dpf.ts";
+  import { dataPath } from "#core/goggles.ts";
+  import { drawRow, fontToTextLayer, loadFontFace, readSheets, type Sheet } from "./dpf.ts";
 
   let { manifest }: { manifest: Manifest } = $props();
 
@@ -19,6 +20,31 @@
   let icon = $state("auto");
   let working = $state(false);
   let note = $state("");
+  let canvas: HTMLCanvasElement | undefined = $state();
+  let previewError = $state("");
+
+  // what the overlay will look like: the chosen text layer, read from the goggles and drawn with
+  // the codes a Betaflight OSD sends (a text layer's cells are the ASCII slots only)
+  const SAMPLE = "ALT 32M  LQ 99  0.0V 99%";
+  const native = (name: string) => (name === "auto" ? "inav" : name);
+  const layerPath = (name: string) =>
+    name === "uploaded" ? dataPath("osd_fonts", FONT) : `/vendor/tinkerglass/current/mods/osd_fonts/assets/text-${name}.dpf`;
+
+  $effect(() => {
+    const g = app.g;
+    const name = native(font);
+    if (!g || !canvas) return;
+    let live = true;
+    previewError = "";
+    (async () => {
+      const bytes = await g.readFile(layerPath(name));
+      if (!bytes?.length) throw new Error("no such layer on the goggles");
+      const sheet = readSheets(bytes)[0];
+      if (!live) return;
+      drawRow(canvas!, sheet, [...SAMPLE].map((ch) => ch.charCodeAt(0)));
+    })().catch((e) => { if (live) previewError = e instanceof Error ? e.message : String(e); });
+    return () => { live = false; };
+  });
 
   $effect(() => {
     const g = app.g;
@@ -64,6 +90,11 @@
 
 <div class="stack fields">
   <div class="field">
+    <span class="small">Preview</span>
+    <canvas bind:this={canvas} class="preview" aria-label="Preview of the overlay typeface"></canvas>
+    {#if previewError}<span class="small muted">no preview: {previewError}</span>{/if}
+  </div>
+  <div class="field">
     <label class="small">Typeface
       <select value={font} onchange={(e) => set("font", e.currentTarget.value)} disabled={!!app.busy}>
         {#each fonts as o (o)}<option value={o}>{o}</option>{/each}
@@ -91,6 +122,7 @@
 </div>
 
 <style>
+  .preview { max-width: 100%; border-radius: var(--r-sm); border: 1px solid var(--line); }
   .fields { gap: 14px; }
   .field { display: grid; gap: 4px; max-width: 460px; }
   label.small { display: grid; gap: 5px; font-weight: 560; }
