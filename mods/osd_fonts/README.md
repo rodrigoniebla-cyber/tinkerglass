@@ -18,8 +18,20 @@ atlases, `MxDisplayPort{BF,INAV}{HD,Auto}Font`. Each is a 16-column sheet of cel
 |---|---|---|
 | `dji` (default) | nothing served — byte-identical to stock | — |
 | `inav` | INAV's 24×36 character set | GPL-3.0 (bundled with its licence text) |
+| `betaflight` | Betaflight's MAX7456 set on the BF canvas, INAV's on the INAV canvas | GPL-3.0 |
 | `atkinson` | Atkinson Hyperlegible text, INAV's symbols | SIL OFL 1.1 / GPL-3.0 |
 | `uploaded` | `data/osd_fonts/osd_fonts.dpf`, written by the app | user's |
+
+`inav` and `betaflight` differ in the **BF canvas**: Betaflight's overlay is drawn from the
+symbols of Betaflight's own character set, so `betaflight` takes that art 1:1 (156 of the 157
+cells DJI draws) while `inav` has to map its art by meaning and leaves what INAV has no
+counterpart for empty — the nine artificial-horizon bars, the progress-bar pieces and the sixteen
+direction arrows. The INAV canvas is the same in both, because that is the canvas an INAV flight
+controller draws on.
+
+Betaflight's art is 12×18, so it can only be scaled by an integer factor and its cap comes out at
+24 px against DJI's 28 (HD) — crisp and pixel-exact, a little smaller. INAV's 24×36 art is
+antialiased, so it is scaled to DJI's cap (26 px HD / 32 px Auto) and looks the same size as stock.
 
 ### How a sheet maps onto the stock one
 
@@ -38,28 +50,44 @@ that is right-aligned stays right-aligned. The pixel streams are EW's own LZW, s
 white ink — exactly the encoding the stock atlases use (for the two satellite frames the encoder
 reproduces DJI's stream byte for byte).
 
-Known gaps: symbols DJI draws that INAV's set has no counterpart for — the nine artificial-horizon
-bars, the progress-bar pieces, the 16 direction arrows and the BF-specific half-screen AH plates —
-are left empty in the bundled sheets. DJI's own art is also opaque-white with a ~25 % black edge;
-ours is plain antialiased white, so text is slightly softer over bright video.
+Known gaps in `inav`: symbols DJI draws that INAV's set has no counterpart for — the nine
+artificial-horizon bars, the progress-bar pieces, the 16 direction arrows and the BF-specific
+half-screen AH plates — are left empty (in `betaflight` the BF canvas has them, and 0x22/0x24/0x27
+stay empty there because INAV's set holds a symbol instead of `" $ '`). DJI's own art is also
+opaque-white with a ~25 % black edge; ours is plain antialiased white, so text is slightly softer
+over bright video.
 
 ### Building an atlas
+
+The art comes from the two configurators (both GPL-3.0), fetched once:
 
 ```sh
 git clone --depth 1 --filter=blob:none --sparse https://github.com/iNavFlight/inav-configurator
 git -C inav-configurator sparse-checkout set resources/osd
+curl -LO https://raw.githubusercontent.com/betaflight/betaflight-configurator/master/resources/osd/1/betaflight.mcm
+```
 
-python3 mods/osd_fonts/gen_dpf.py \
-    --inav inav-configurator/resources/osd/digital/default/24x36 \
+Each set fills the canvas whose code space it is native to; `--bf` without `--inav` fills both
+with Betaflight's codes instead (the INAV canvas then only has what the code map covers).
+
+```sh
+INAV=inav-configurator/resources/osd/digital/default/24x36
+
+python3 mods/osd_fonts/gen_dpf.py --inav $INAV \
     --out mods/osd_fonts/assets/inav.dpf
 
-python3 mods/osd_fonts/gen_dpf.py \
-    --inav inav-configurator/resources/osd/digital/default/24x36 \
+python3 mods/osd_fonts/gen_dpf.py --inav $INAV --bf betaflight.mcm \
+    --out mods/osd_fonts/assets/betaflight.dpf
+
+python3 mods/osd_fonts/gen_dpf.py --inav $INAV \
     --ttf ../../device/lib/ui/font/AtkinsonHyperlegible-Regular.ttf \
     --out mods/osd_fonts/assets/atkinson.dpf
 
-python3 mods/osd_fonts/test_dpf.py        # parses like the mod does, decodes every sheet
+python3 mods/osd_fonts/test_dpf.py assets/betaflight.dpf   # parses like the mod, decodes every sheet
 ```
+
+`gen_dpf.py --preview out.png` also writes the BF HD sheet as PNG, which is the quickest way
+to see what a pack will look like.
 
 ```sh
 ./tg dev build --only=osd_fonts --experimental
@@ -68,5 +96,8 @@ python3 mods/osd_fonts/test_dpf.py        # parses like the mod does, decodes ev
 
 Verification needs an aircraft sending OSD: without one the goggles never ask for an atlas, so the
 mod logs `ready: …` and nothing else.
+
+The bundled art is redistributed under GPL-3.0 (`LICENSE-GPL3.txt`): INAV's character set from
+inav-configurator and Betaflight's from betaflight-configurator, both `resources/osd`.
 
 SPDX-License-Identifier: AGPL-3.0-or-later

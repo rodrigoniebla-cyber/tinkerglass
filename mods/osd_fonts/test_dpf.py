@@ -10,6 +10,16 @@ from gen_dpf import SHEETS, lzw_decode
 EXPECT = {name: (cw * 16, ch * rows) for name, (cw, ch, cols, rows) in SHEETS.items()}
 
 
+def text_ink(px, fw, code, cw, ch):
+    """Does this cell of a decoded RGBA sheet carry any coverage?"""
+    r, c = divmod(code, 16)
+    for y in range(r * ch, r * ch + ch):
+        for x in range(c * cw, c * cw + cw):
+            if px[(y * fw + x) * 4 + 3]:
+                return True
+    return False
+
+
 def check(path):
     d = Path(path).read_bytes()
     assert d[:4] == b"DPF1" and struct.unpack_from("<H", d, 4)[0] == 1, "magic/version"
@@ -28,12 +38,19 @@ def check(path):
         stream = d[off:nxt]
         px = lzw_decode(stream, fw * fh * 4)
         assert len(px) == fw * fh * 4, f"{name}: decoded {len(px)} bytes"
-        alphas = {px[j] for j in range(0, len(px), 4)}
+        alphas = {px[j + 3] for j in range(0, len(px), 4)}
         assert all(px[j] == 255 for j in range(0, len(px), 4)), f"{name}: ink is not white"
         seen.add(name)
         used = sum(1 for j in range(0, len(px), 4) if px[j + 3])
+        # text is what the overlay shows most of: every ASCII slot the FC can send must have art,
+        # except 0x22/0x24/0x27, where INAV's own set holds symbols instead of " $ ' (left blank
+        # rather than drawn wrong).
+        text = [c for c in range(0x21, 0x5F) if not text_ink(px, fw, c, cw, ch)]
+        assert not set(text) - {0x22, 0x24, 0x27}, \
+            f"{name}: no glyph for {' '.join(f'{c:02X}' for c in text)}"
         print(f"  {name:26s} {fw}x{fh}  {cols}x{rows} cells of {cw}x{ch}  "
-              f"{len(stream):7d} B stream, {used:6d} ink px, {len(alphas)} alpha levels")
+              f"{len(stream):7d} B stream, {used:6d} ink px, {len(alphas)} alpha levels"
+              + (f", blank: {' '.join(f'{c:02X}' for c in text)}" if text else ""))
     missing = set(SHEETS) - seen
     assert not missing, f"missing sheets: {missing}"
     print(f"  OK: {path} ({len(d)} bytes, {count} sheets)")

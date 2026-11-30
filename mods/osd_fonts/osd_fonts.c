@@ -227,6 +227,7 @@ static void apply_config(void) {
     const char *file = NULL;
     if (H->cfg_get(NULL, "font", v, sizeof v) > 0) {
         if (!strcmp(v, "inav")) file = "assets/inav.dpf";
+        else if (!strcmp(v, "betaflight")) file = "assets/betaflight.dpf";
         else if (!strcmp(v, "atkinson")) file = "assets/atkinson.dpf";
         else if (!strcmp(v, "uploaded")) file = "osd_fonts.dpf";     /* in the data folder */
     }

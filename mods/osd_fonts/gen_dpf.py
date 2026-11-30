@@ -11,10 +11,14 @@ stock one:
     INAVHD   576x1728   16 x 32 cells of 36x54   INAV font codes 0x00-0x1FF
     INAVAuto 704x2112   16 x 32 cells of 44x66   same
 
-Glyphs come from INAV's 24x36 character set (GPL-3.0, the art the osdfont mod bundles too):
-the cell is exactly 1.5x a 24x36 cell (36x54) and 1.833x for Auto, so the source is upscaled and
-centred; text sits on the stock baseline (y=42 of 54, y=51 of 66) so the OSD layout does not
-move. The BF-coded sheet places the same art by meaning (DJI code -> INAV code, see below).
+Glyphs come from a character set in one of two formats, both GPL-3.0 art (as the osdfont mod
+bundles too): INAV's 24x36 PNGs (`--inav`, the digital OSD set of inav-configurator) or
+Betaflight's MAX7456 set (`--bf`, the 16x16 page PNG of betaflight-configurator, 12x18 per
+glyph). Each set is placed by meaning: the BF-coded sheet wants Betaflight's symbol codes and the
+INAV-coded one INAV's, so a set that is not native to a sheet goes through DJI_TO_INAV (or its
+inverse). Betaflight's 12x18 art is one bit per pixel and therefore upscaled by an integer
+factor, INAV's 24x36 art is antialiased and scaled to 1.5x (HD) / 1.833x (Auto); text sits on
+the stock baseline (y=42 of 54, y=51 of 66) so the OSD layout does not move.
 
 Pixel data is EW-compressed, the format the engine decodes: stock streams are LZW, and `lzw_encode`
 writes the same thing; every stream is decoded again with `lzw_decode` before it is saved.
@@ -23,6 +27,8 @@ writes the same thing; every stream is decoded again with `lzw_decode` before it
                   --out assets/inav.dpf --preview /tmp/bfhd.png
     gen_dpf.py --inav <...> --ttf ../../device/lib/ui/font/AtkinsonHyperlegible-Regular.ttf \
                   --out assets/atkinson.dpf
+    gen_dpf.py --bf <betaflight-configurator>/resources/osd/1/betaflight.png \
+                  --out assets/betaflight.dpf
 """
 import argparse
 import struct
@@ -56,6 +62,11 @@ DJI_TO_INAV = {
 }
 for _i in range(7):                   # battery ladder, same order in both sets
     DJI_TO_INAV[0x90 + _i] = 0x63 + _i
+
+# the reverse, for art that is BF-coded but has to fill an INAV-coded sheet (lowest code wins)
+INAV_TO_DJI = {}
+for _dji, _inav in sorted(DJI_TO_INAV.items()):
+    INAV_TO_DJI.setdefault(_inav, _dji)
 
 
 # ---- EW LZW (inverse of EwDecompress) ---------------------------------------
@@ -159,33 +170,114 @@ def lzw_decode(stream: bytes, expect: int) -> bytes:
 
 
 # ---- glyph sources ----------------------------------------------------------
+#
+# A set describes its own art: `cell` is (w, h, baseline row) of one cell, `cap` the ink height of
+# an uppercase letter, and `glyph(code)` returns that cell as RGBA. The sheets ask for the cap DJI
+# draws (CAPS), so text is the same optical size as stock on both canvases.
 
 class Inav:
+    """INAV's 24x36 digital OSD set: one PNG per code, antialiased, 22 px cap."""
+
+    cell = (24, 36, 30)
+    #                                         ^ last ink row of a baseline glyph
+    cap = 22
+    smooth = True                    # antialiased art: resample
+    text_symbols = INAV_NOT_TEXT     # slots where this set has a symbol, not punctuation
+
     def __init__(self, directory: Path):
         self.dir = directory
+
+    def scale_for(self, cw: int, target_cap: float):
+        return target_cap / self.cap
+
+    def code_for(self, code: int, inav_coded: bool):
+        if inav_coded:
+            return code
+        return code if code in TEXT else DJI_TO_INAV.get(code)
 
     def glyph(self, code: int):
         p = self.dir / f"{code:03d}.png"
         return Image.open(p).convert("RGBA") if p.exists() else None
 
 
-class Ttf:
-    """ASCII from a TTF (sized so the widest character still fits the cell), symbols from INAV."""
+class Bf:
+    """Betaflight's MAX7456 set: 12x18 per glyph, two bits per pixel, 9 px cap.
 
-    def __init__(self, path: Path, inav: Inav):
+    The .mcm file (betaflight-configurator resources/osd/1/<font>.mcm) is text: a "MAX7456" line,
+    then 256 x 64 lines of eight '0'/'1', each line one byte = four 2-bit pixels left to right.
+    The first 54 bytes of a character are its 18 rows of 12 pixels, the last ten are padding; the
+    value 2 is white, 0 black, 1 and 3 transparent.
+
+    Codes are Betaflight's own - the map the DJI BF atlas uses - so a BF-coded sheet takes this
+    art 1:1, including the symbols INAV has no counterpart for (the nine artificial-horizon bars,
+    the progress-bar pieces, the sixteen arrows).
+    """
+
+    cell = (12, 18, 12)
+    cap = 9
+    smooth = False                   # 1-bit pixel art: integer upscale, never resample
+    text_symbols = frozenset()       # 0x24 is BF's own "max" symbol; 1:1 either way
+    LINES, BYTES = 64, 54            # per character: file lines, bytes carrying pixels
+
+    def __init__(self, path: Path):
+        lines = Path(path).read_text().splitlines()
+        if lines and lines[0].strip() == "MAX7456":
+            lines = lines[1:]
+        lines = [ln.strip() for ln in lines if ln.strip()]
+        if len(lines) != 256 * self.LINES or any(len(ln) != 8 or set(ln) - set("01")
+                                                for ln in lines):
+            raise SystemExit(f"{path}: not a MAX7456 .mcm font (256 x 64 lines of 8 bits)")
+        self.lines = lines
+        self.cache = {}
+
+    def scale_for(self, cw: int, target_cap: float):
+        # 1-bit art: an integer factor, and the art cell has to fit the sheet cell - 12 x 3 = 36,
+        # which is exactly HD's width, so both canvases get 3x (cap 24 against stock's 28 / 34).
+        return max(1, cw // self.cell[0])
+
+    def code_for(self, code: int, inav_coded: bool):
+        if not inav_coded:
+            return code
+        return code if code in TEXT else INAV_TO_DJI.get(code)
+
+    def glyph(self, code: int):
+        if not 0 <= code < 256:
+            return None
+        if code in self.cache:
+            return self.cache[code]
+        cw, ch, _ = self.cell
+        levels = []
+        for line in self.lines[code * self.LINES: code * self.LINES + self.BYTES]:
+            v = int(line, 2)
+            levels += [(v >> (6 - 2 * i)) & 3 for i in range(4)]      # leftmost pair is the top
+        mask = Image.new("L", (cw, ch))
+        mask.putdata([255 if v == 2 else 0 for v in levels])
+        white = Image.new("L", (cw, ch), 255)
+        img = Image.merge("RGBA", (white, white, white, mask))
+        self.cache[code] = img
+        return img
+
+
+class Ttf:
+    """ASCII from a TTF (sized so the widest character still fits the cell), symbols from a set."""
+
+    cell = None                      # rasterised per sheet, so no art cell to honour
+    smooth = True
+
+    def __init__(self, path: Path, fallback):
         self.path = path
-        self.inav = inav
-        self.px = 0
+        self.fallback = fallback
+        self.cap = 0
         self.font = None
 
     def prepare(self, target_cap: float, max_w: int):
         """Pick the size once per sheet: cap close to the stock one, widest glyph inside the cell."""
+        self.cap = target_cap
         px = max(6, round(target_cap / 0.72))
         f = ImageFont.truetype(str(self.path), px)
         widest = max(f.getlength(chr(c)) for c in TEXT if 0x21 <= c <= 0x7E)
         if widest > max_w:
             px = max(6, int(px * max_w / widest))
-        self.px = px
         self.font = ImageFont.truetype(str(self.path), px)
 
     def glyph(self, code: int, cap: float):
@@ -193,73 +285,99 @@ class Ttf:
             d = ImageDraw.Draw(Image.new("L", (1, 1)))
             b = d.textbbox((0, 0), chr(code), font=self.font, anchor="ls")
             if b[2] > b[0] and b[3] > b[1]:
-                img = Image.new("L", (b[2] - b[0], b[3] - b[1]), 0)
-                ImageDraw.Draw(img).text((-b[0], -b[1]), chr(code), font=self.font, fill=255,
+                mask = Image.new("L", (b[2] - b[0], b[3] - b[1]), 0)
+                ImageDraw.Draw(mask).text((-b[0], -b[1]), chr(code), font=self.font, fill=255,
                                           anchor="ls")
-                return img.convert("RGBA")
-        return self.inav.glyph(code)
+                white = Image.new("L", mask.size, 255)
+                return Image.merge("RGBA", (white, white, white, mask))
+        return self.fallback.glyph(code)
 
 
 # ---- sheet composition ------------------------------------------------------
 
-def place(sheet, img, code, cw, ch):
+# Ink height of an uppercase letter in the stock sheets, and the row text rests on: measured on
+# them - BF 28/34 px, INAV 26/32 px, baseline 42 / 51 px.
+CAPS = {"BF": {54: 28, 66: 34}, "INAV": {54: 26, 66: 32}}
+
+
+def place(sheet, img, code, cw, ch, src, target_cap):
+    """Put one glyph in its cell: art keeps its own side bearings and baseline, text is centred."""
     if img is None:
         return
-    box = img.getchannel("A").point(lambda v: 255 if v > 25 else 0).getbbox()
-    if not box:
-        return
-    img = img.crop(box)
-    scale = cw / 24.0                       # 1.5x (HD), 1.833x (Auto)
-    w, h = max(1, round(img.width * scale)), max(1, round(img.height * scale))
-    if (w, h) != img.size:
-        img = img.resize((w, h), Image.BICUBIC)
     r, c = divmod(code, 16)
     x0, y0 = c * cw, r * ch
+    if src.cell is None:                      # rasterised text: already at the sheet's size
+        box = img.getchannel("A").point(lambda v: 255 if v > 25 else 0).getbbox()
+        if not box:
+            return
+        img = img.crop(box)
+        x = x0 + (cw - img.width) // 2
+        y = y0 + BASELINE[ch] - img.height
+        sheet.alpha_composite(img, (max(x0, x), max(y0, y)))
+        return
+    aw, ah, base = src.cell
+    scale = src.scale_for(cw, target_cap)
+    if img.width > aw:                        # a composite glyph: fit the whole thing in a cell
+        scale = min(scale, cw / img.width)
+    w, h = max(1, round(img.width * scale)), max(1, round(img.height * scale))
+    if (w, h) != img.size:
+        img = img.resize((w, h), Image.BICUBIC if src.smooth else Image.NEAREST)
     x = x0 + (cw - w) // 2
-    y = y0 + BASELINE[ch] - h if code in TEXT else y0 + (ch - h) // 2
-    sheet.alpha_composite(img, (x0 + max(0, x - x0), y0 + max(0, y - y0)))
+    y = y0 + BASELINE[ch] - round((base + 1) * scale)
+    sheet.alpha_composite(img, (max(x0, x), min(max(y0, y), y0 + ch - h)))
 
 
-def build(name, src, ttf, cap):
+def build(name, sources, ttf, target_cap):
     cw, ch, cols, rows = SHEETS[name]
     sheet = Image.new("RGBA", (cw * cols, ch * rows), (255, 255, 255, 0))
     inav_coded = "INAV" in name
+    # a set fills the sheets whose code space it is native to; without it, the other set is mapped
+    src = sources["INAV" if inav_coded else "BF"] or sources["BF" if inav_coded else "INAV"]
     for code in range(cols * rows):
-        if inav_coded:
-            img = ttf.glyph(code, cap) if ttf else src.glyph(code)
-        elif code in TEXT:
-            if ttf and code not in INAV_NOT_TEXT:
-                img = ttf.glyph(code, cap)
-            elif code in INAV_NOT_TEXT:
-                img = ttf.glyph(code, cap) if ttf else None
-            else:
-                img = src.glyph(code) if 0x21 <= code <= 0x7E else None
-        else:
-            img = src.glyph(DJI_TO_INAV[code]) if code in DJI_TO_INAV else None
-        place(sheet, img, code, cw, ch)
+        src_code = src.code_for(code, inav_coded)
+        img, owner = None, src
+        if code in TEXT:
+            # ASCII slots: the TTF when asked for, else the set's own glyph - unless that slot is
+            # a symbol in this set (INAV puts one at 0x22/0x24/0x27), which no text slot may take.
+            if ttf and code not in src.text_symbols:
+                img, owner = ttf.glyph(code, target_cap), ttf
+            elif code in src.text_symbols:
+                img = ttf.glyph(code, target_cap) if ttf else None
+                owner = ttf
+            elif src_code is not None:
+                img = src.glyph(src_code)
+        elif src_code is not None:
+            img = src.glyph(src_code)
+        place(sheet, img, code, cw, ch, owner, target_cap)
     return sheet
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--inav", type=Path, required=True,
+    ap.add_argument("--inav", type=Path,
                     help="INAV 24x36 art (inav-configurator resources/osd/digital/default/24x36)")
+    ap.add_argument("--bf", type=Path,
+                    help="Betaflight .mcm font (betaflight-configurator resources/osd/1/)")
     ap.add_argument("--ttf", type=Path, help="draw the ASCII slots with this font instead")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--preview", type=Path, help="also write the BF HD sheet as PNG")
     a = ap.parse_args()
+    if not a.inav and not a.bf:
+        ap.error("give at least one character set: --inav <dir> and/or --bf <font.mcm>")
 
-    src = Inav(a.inav)
-    ttf = Ttf(a.ttf, src) if a.ttf else None
+    sources = {"INAV": Inav(a.inav) if a.inav else None, "BF": Bf(a.bf) if a.bf else None}
+    # the TTF takes its symbols from the set native to a sheet, so it needs that lookup only at
+    # draw time; give it the INAV set when available, else Betaflight's.
+    ttf = Ttf(a.ttf, sources["INAV"] or sources["BF"]) if a.ttf else None
 
     head = bytearray(b"DPF1" + struct.pack("<HH", 1, len(SHEETS)))
     body = bytearray()
     off = len(head) + 64 * len(SHEETS)
     for name, (cw, ch, cols, rows) in SHEETS.items():
-        cap = 30 * ch / 54                       # stock cap: 30 px at 54, 36 px at 66
+        cap = CAPS["INAV" if "INAV" in name else "BF"][ch]
         if ttf:
             ttf.prepare(cap, cw - 6)
-        sheet = build(name, src, ttf, cap)
+        sheet = build(name, sources, ttf, cap)
         px = bytearray()
         data = sheet.tobytes()                   # RGBA
         # Stock streams are straight alpha (e.g. 239,239,239,221): the engine premultiplies when

@@ -2,19 +2,25 @@
   "schema": 2,
   "id": "osd_fonts",
   "name": "OSD overlay font",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "summary": "Choose the typeface of the flight controller's OSD (Betaflight / INAV overlay).",
-  "description": "The overlay a Betaflight or INAV flight shows is drawn by the goggles from four bitmap font atlases (MxDisplayPortBF/INAV HD/Auto). This mod serves its own sheets in their place, so the whole overlay - numbers, units and every symbol the FC can send - takes a different typeface. Bundled: DJI's own (default) and INAV's 24x36 set, which also covers the Betaflight symbol codes. Your own font is converted in the app to a .dpf atlas and uploaded. The goggles' own UI, its icons and its OSD text faces are not touched, and nothing is written to disk, so switching back to DJI's is exact.",
+  "description": "The overlay a Betaflight or INAV flight shows is drawn by the goggles from four bitmap font atlases (MxDisplayPortBF/INAV HD/Auto). This mod serves its own sheets in their place, so the whole overlay - numbers, units and every symbol the FC can send - takes a different typeface. Bundled: DJI's own (default), INAV's 24x36 set, and Betaflight's MAX7456 set, which covers the symbols INAV has no counterpart for (artificial-horizon bars, progress bar, the sixteen arrows). Your own font is converted in the app to a .dpf atlas and uploaded. The goggles' own UI, its icons and its OSD text faces are not touched, and nothing is written to disk, so switching back to DJI's is exact.",
   "license": "AGPL-3.0-or-later",
   "experimental": true,
   "default": false,
   "build": {
     "preload": {
-      "src": ["osd_fonts.c"],
-      "cflags": ["-U_FORTIFY_SOURCE"]
+      "src": [
+        "osd_fonts.c"
+      ],
+      "cflags": [
+        "-U_FORTIFY_SOURCE"
+      ]
     }
   },
-  "assets": ["assets/*.dpf"],
+  "assets": [
+    "assets/*.dpf"
+  ],
   "data": {
     "font": {
       "label": "Overlay font file",
@@ -29,9 +35,17 @@
       "type": "enum",
       "label": "Overlay font",
       "default": "dji",
-      "options": ["dji", "inav", "atkinson", "uploaded"]
+      "options": [
+        "dji",
+        "inav",
+        "betaflight",
+        "atkinson",
+        "uploaded"
+      ]
     }
   },
-  "capabilities": ["changes the typeface of the flight controller's OSD overlay"],
+  "capabilities": [
+    "changes the typeface of the flight controller's OSD overlay"
+  ],
   "requires": []
 }

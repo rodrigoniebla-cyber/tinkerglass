@@ -31,3 +31,7 @@ snap-*.png
 # content from the repository itself; the folder lives in-tree so paths in
 # docs can be clean relative links while git never sees it.
 /dji-research/
+
+# python
+__pycache__/
+*.pyc
