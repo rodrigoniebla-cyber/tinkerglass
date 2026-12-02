@@ -19,13 +19,18 @@
   const VIDEO_PROTOCOL = 3;
   const MAX_RECORD = 16 * 1024 * 1024;
 
+  const PIXFMT_BGRA = 1;
+  const PIXFMT_MJPEG = 3;
+
   let scale: 1 | 2 | 4 = $state(2);
-  let fps = $state(15);
+  let fps = $state(30);
+  let pixfmt = $state<"mjpeg" | "bgra">("mjpeg");
+  let quality = $state(75);
   let starting = $state(false);
   let running = $state(false);
   let note = $state("");
   let canvas: HTMLCanvasElement | undefined = $state();
-  let info = $state<{ w: number; h: number; fps: number } | null>(null);
+  let info = $state<{ w: number; h: number; fps: number; pixfmt: number } | null>(null);
   let stats = $state<{ shownFps: number; mbps: number } | null>(null);
 
   let dev: USBDevice | null = null;
@@ -89,6 +94,24 @@
     canvas.getContext("2d")?.putImageData(imageData, 0, 0);
   }
 
+  /** MJPEG path: let the browser's native JPEG decoder (Chromium =>
+   *  libjpeg-turbo on the same core) produce an ImageBitmap, then blit. */
+  async function drawMjpeg(jpeg: Uint8Array): Promise<void> {
+    if (!canvas || !info) return;
+    try {
+      // Blob's TS typing wants ArrayBufferView over ArrayBuffer (not SharedArrayBuffer);
+      // a slice() of the Uint8Array returns one of those exact types.
+      const blob = new Blob([jpeg.slice().buffer], { type: "image/jpeg" });
+      const bmp = await createImageBitmap(blob);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) { bmp.close?.(); return; }
+      ctx.drawImage(bmp, 0, 0);
+      bmp.close?.();
+    } catch (e) {
+      // One bad frame shouldn't nuke the whole session.
+    }
+  }
+
   async function readLoop(): Promise<void> {
     if (!dev) return;
     let carry = new Uint8Array(0);
@@ -115,11 +138,20 @@
         if (tag === "INFO" && payload.length >= 24) {
           const w = be32(payload, 0), h = be32(payload, 4);
           const fpsNum = be32(payload, 8), fpsDen = be32(payload, 12) || 1;
-          info = { w, h, fps: Math.round(fpsNum / fpsDen) };
+          const pf = be32(payload, 16);
+          info = { w, h, fps: Math.round(fpsNum / fpsDen), pixfmt: pf };
           if (canvas) { canvas.width = w; canvas.height = h; }
         } else if (tag === "FRAM" && payload.length >= 12 && info) {
           const frame = payload.subarray(12);
-          if (frame.length === info.w * info.h * 4) { draw(frame); shown++; bytes += frame.length; }
+          if (info.pixfmt === PIXFMT_MJPEG) {
+            // createImageBitmap is async; copy the frame bytes so the carry
+            // buffer can advance while the decode happens.
+            const copy = new Uint8Array(frame);
+            void drawMjpeg(copy);
+            shown++; bytes += frame.length;
+          } else if (frame.length === info.w * info.h * 4) {
+            draw(frame); shown++; bytes += frame.length;
+          }
         } else if (tag === "DONE") {
           note = `goggles: ${new TextDecoder().decode(payload)}`;
           return;
@@ -149,8 +181,8 @@
       await dev.claimInterface(iface);
 
       const hello = new Uint8Array(8);
-      putBe32(hello, 0, 1);   // protocol version
-      putBe32(hello, 4, 1);   // want_pixfmt: BGRA
+      putBe32(hello, 0, 2);   // protocol version (v2 = MJPEG)
+      putBe32(hello, 4, pixfmt === "mjpeg" ? PIXFMT_MJPEG : PIXFMT_BGRA);
       await sendRecord("HELO", hello);
       running = true;
       abort = false;
@@ -188,15 +220,17 @@
   </header>
 
   <div class="note small" role="note">
-    BGRA v0.1 path. Over USB 2.0 that caps near 480×270@30 or 960×540@15.
-    Higher resolution and frame rate need hardware H.264 on the goggles (tinkerglass v0.2).
+    MJPEG tops out around 3 fps at 1920×1080 or 9 fps at 960×540 right now —
+    core.display writes the BGRA frame to flash on each capture, which caps
+    throughput before encode or USB are involved. Shared-memory (memfd) and
+    the Verisilicon hardware encoder are the paths to 1080p30/60.
   </div>
 
   {#if !running}
     <div class="row">
       <label>Capture size
         <select bind:value={scale} disabled={starting}>
-          <option value={1}>1920×1080 (saturates USB)</option>
+          <option value={1}>1920×1080</option>
           <option value={2}>960×540</option>
           <option value={4}>480×270 (fastest)</option>
         </select>
@@ -204,9 +238,24 @@
       <label>fps
         <select bind:value={fps} disabled={starting}>
           <option value={5}>5</option><option value={10}>10</option>
-          <option value={15}>15</option><option value={20}>20</option><option value={30}>30</option>
+          <option value={15}>15</option><option value={20}>20</option>
+          <option value={30}>30</option><option value={60}>60</option>
         </select>
       </label>
+      <label>format
+        <select bind:value={pixfmt} disabled={starting}>
+          <option value="mjpeg">MJPEG</option>
+          <option value="bgra">BGRA (raw)</option>
+        </select>
+      </label>
+      {#if pixfmt === "mjpeg"}
+      <label>quality
+        <select bind:value={quality} disabled={starting}>
+          <option value={60}>60</option><option value={75}>75</option>
+          <option value={85}>85</option><option value={95}>95</option>
+        </select>
+      </label>
+      {/if}
       <button class="primary" onclick={start} disabled={starting}>
         {starting ? "Starting…" : "Start"}
       </button>
@@ -214,7 +263,7 @@
   {:else}
     <div class="row">
       <button onclick={stop}>Stop</button>
-      {#if info}<span class="small mono">{info.w}×{info.h} target {info.fps} fps</span>{/if}
+      {#if info}<span class="small mono">{info.w}×{info.h} target {info.fps} fps · {info.pixfmt === 3 ? "MJPEG" : info.pixfmt === 1 ? "BGRA" : `pixfmt ${info.pixfmt}`}</span>{/if}
       {#if stats}<span class="small mono">· shown {stats.shownFps.toFixed(1)} fps · {stats.mbps.toFixed(1)} Mbit/s</span>{/if}
     </div>
   {/if}

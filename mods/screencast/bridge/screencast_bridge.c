@@ -306,7 +306,26 @@ static int session(void) {
             if (pfd.revents & (POLLHUP | POLLERR)) return -1;
             continue;
         }
-        if (!memcmp(tag, "HELO", 4)) break;
+        if (!memcmp(tag, "HELO", 4)) {
+            /* HELO = [u32 version_be][u32 want_pixfmt_be]. want_pixfmt lets a
+             * client that didn't launch the bridge pick the format at session
+             * start, so a Receive tab in the web UI can get MJPEG without
+             * relaunching. 0 or an unknown value means "keep whatever the CLI
+             * asked for" (opt_pixfmt). */
+            if (body_len >= 8) {
+                uint32_t want;
+                memcpy(&want, body + 4, 4);
+                want = ntohl(want);
+                if (want == SCREENCAST_PIXFMT_BGRA || want == SCREENCAST_PIXFMT_MJPEG) {
+                    if (want != opt_pixfmt) {
+                        vlog("HELO: client requested pixfmt=%u (was %u); switching",
+                             want, opt_pixfmt);
+                        opt_pixfmt = want;
+                    }
+                }
+            }
+            break;
+        }
         vlog("protocol: expected HELO, got %.4s; closing", tag);
         return -1;
     }
