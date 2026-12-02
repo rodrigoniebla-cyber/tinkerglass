@@ -189,6 +189,14 @@ static push_frame_fn install_detour(void *target, void *hook) {
 
 /* Exported: LD_PRELOAD interposition catches calls that go through the PLT;
  * the detour catches the rest. */
+/* Per-plane frame counts: dji_glasses pushes frames for its own planes only
+ * (GUI, usually plane 5 on Goggles 3). The drone video goes through a
+ * different process entirely, so tracking plane counts here mainly confirms
+ * what this process owns; genuinely capturing the video plane is a separate
+ * effort (another process, different domain). */
+#define MAX_PLANES 8
+static volatile unsigned long g_plane_hits[MAX_PLANES];
+
 __attribute__((visibility("default")))
 int duss_hal_display_push_frame(void *handle, int plane, void *frame) {
     __atomic_fetch_add(&g_frames, 1, __ATOMIC_RELAXED);
@@ -197,9 +205,29 @@ int duss_hal_display_push_frame(void *handle, int plane, void *frame) {
         g_gui_plane = plane;
     }
     if (plane == g_gui_plane) __atomic_store_n(&g_gui_last, frame, __ATOMIC_RELAXED);
+    if (plane >= 0 && plane < MAX_PLANES)
+        __atomic_fetch_add(&g_plane_hits[plane], 1, __ATOMIC_RELAXED);
     if (!g_real_push_frame)   /* preloaded into a process where we were never initialised */
         g_real_push_frame = (push_frame_fn)dlsym(RTLD_NEXT, "duss_hal_display_push_frame");
     return g_real_push_frame ? g_real_push_frame(handle, plane, frame) : 0;
+}
+
+/* One-shot: log the per-plane frame counts we've seen, so logs say which
+ * planes this process actually drives. */
+static void log_plane_counts(void) {
+    static int logged;
+    if (logged) return;
+    logged = 1;
+    char line[256] = {0};
+    int pos = 0;
+    for (int i = 0; i < MAX_PLANES; i++) {
+        unsigned long c = __atomic_load_n(&g_plane_hits[i], __ATOMIC_RELAXED);
+        if (c > 0) {
+            pos += snprintf(line + pos, sizeof(line) - pos, "p%d=%lu ", i, c);
+            if (pos >= (int)sizeof(line) - 16) break;
+        }
+    }
+    TG_LOG(H, TG_INFO, "screencap: planes seen: %sGUI=%d", line, g_gui_plane);
 }
 
 /* ---- EVIOCGRAB block ------------------------------------------------------ */
@@ -1070,6 +1098,7 @@ static void shm_serve_client(int c) {
     close(memfd);  /* client has its own copy now */
 
     TG_LOG(H, TG_INFO, "screencap-shm: client connected");
+    log_plane_counts();
     for (;;) {
         uint32_t req;
         ssize_t r;
