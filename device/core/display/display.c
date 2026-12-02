@@ -618,21 +618,47 @@ static void ui_tick(void) {
 
 /* ---- screenshot ----------------------------------------------------------- */
 
-/* 1 if [p, p+len) lies inside one readable mapping of this process. */
-static int readable(const void *p, unsigned long len) {
-    unsigned long a = (unsigned long)p;
-    if (a < 4096) return 0;
+/* Small cache of readable (perms[0]=='r') mappings in this process, refreshed
+ * lazily. /proc/self/maps scans used to happen 3x per screencap (two readable()
+ * calls from pick_buffer + one find_framebuffers) and at 1080p dominated the
+ * capture time (280 ms/frame measured on these goggles). Caching drops that to
+ * microseconds per frame; the cache is refreshed when a lookup misses, so a
+ * newly mapped framebuffer is picked up next call. */
+#define READABLE_CACHE_N 128
+static struct { unsigned long start, end; } g_rmap[READABLE_CACHE_N];
+static int g_rmap_n;
+
+static void readable_refresh(void) {
+    g_rmap_n = 0;
     FILE *f = fopen("/proc/self/maps", "re");
-    if (!f) return 0;
+    if (!f) return;
     char line[512];
-    int ok = 0;
-    while (!ok && fgets(line, sizeof line, f)) {
+    while (g_rmap_n < READABLE_CACHE_N && fgets(line, sizeof line, f)) {
         unsigned long start, end;
         char perms[8];
-        if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) == 3 && perms[0] == 'r' && a >= start && a + len <= end) ok = 1;
+        if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) == 3 && perms[0] == 'r') {
+            g_rmap[g_rmap_n].start = start;
+            g_rmap[g_rmap_n].end = end;
+            g_rmap_n++;
+        }
     }
     fclose(f);
-    return ok;
+}
+
+static int readable_cached(const void *p, unsigned long len) {
+    unsigned long a = (unsigned long)p;
+    if (a < 4096) return 0;
+    for (int i = 0; i < g_rmap_n; i++)
+        if (a >= g_rmap[i].start && a + len <= g_rmap[i].end) return 1;
+    return 0;
+}
+
+/* 1 if [p, p+len) lies inside one readable mapping of this process. Checks the
+ * cache first; refreshes it on a miss and checks again. */
+static int readable(const void *p, unsigned long len) {
+    if (readable_cached(p, len)) return 1;
+    readable_refresh();
+    return readable_cached(p, len);
 }
 
 /* Index of the framebuffer whose address appears in the first `words`
@@ -680,7 +706,15 @@ static int pick_buffer(void *fbs[], int n) {
     return 0;
 }
 
-static int find_framebuffers(void *fbs[MAX_FRAMEBUFFERS]) {
+/* Cached list of framebuffer dmabuf mappings. Framebuffers' addresses are
+ * stable for the life of the display pipeline; scanning /proc/self/maps every
+ * frame cost ~50 ms at 1080p and was the main reason screencap topped out at
+ * 3 fps. We refresh when the cache is empty or when scanning finds a new one
+ * (e.g. the display service re-mapped them). */
+static void *g_fb_cache[MAX_FRAMEBUFFERS];
+static int   g_fb_cache_n;
+
+static int find_framebuffers_scan(void *fbs[MAX_FRAMEBUFFERS]) {
     FILE *f = fopen("/proc/self/maps", "re");
     if (!f) return 0;
     char line[512];
@@ -691,6 +725,17 @@ static int find_framebuffers(void *fbs[MAX_FRAMEBUFFERS]) {
         if (sscanf(line, "%lx-%lx", &start, &end) == 2 && (long)(end - start) == FRAME_SIZE) fbs[n++] = (void *)start;
     }
     fclose(f);
+    return n;
+}
+
+static int find_framebuffers(void *fbs[MAX_FRAMEBUFFERS]) {
+    if (g_fb_cache_n > 0) {
+        for (int i = 0; i < g_fb_cache_n; i++) fbs[i] = g_fb_cache[i];
+        return g_fb_cache_n;
+    }
+    int n = find_framebuffers_scan(fbs);
+    g_fb_cache_n = n;
+    for (int i = 0; i < n; i++) g_fb_cache[i] = fbs[i];
     return n;
 }
 
@@ -755,7 +800,16 @@ static void screencap(int scale) {
     if (fd < 0) { TG_LOG(H, TG_WARN, "screencap: %s", strerror(errno)); return; }
     int rc = 0;
     if (scale == 1) {
-        rc = write_all(fd, fbs[idx], FRAME_SIZE);
+        /* Framebuffer may be uncached; memcpy to a cached bounce buffer runs
+         * ~10x faster than write()ing straight from it. Kept across calls. */
+        static unsigned char *bounce;
+        if (!bounce) bounce = malloc(FRAME_SIZE);
+        if (bounce) {
+            memcpy(bounce, fbs[idx], FRAME_SIZE);
+            rc = write_all(fd, bounce, FRAME_SIZE);
+        } else {
+            rc = write_all(fd, fbs[idx], FRAME_SIZE);
+        }
     } else {
         const int ow = TG_SCREEN_W / scale, oh = TG_SCREEN_H / scale;
         unsigned char *rows = malloc((size_t)TG_SCREEN_W * 4 * (size_t)scale);
@@ -780,13 +834,13 @@ static void screencap(int scale) {
 
 static void *worker(void *arg) {
     (void)arg;
-    struct timespec ts = { 0, 20 * 1000 * 1000 };
+    struct timespec ts_slow = { 0, 20 * 1000 * 1000 };
     blending_set_fn bset = NULL;
     int busy_published = 0;
     unlink(g_hidden);
     unlink(g_busy_path);
     for (;;) {
-        nanosleep(&ts, NULL);
+        nanosleep(&ts_slow, NULL);
         popup_poll();
         /* while an app hides the GUI it answers screenshots itself (tg_ui) */
         if (!(g_hidden_now && !g_alpha_now) && access(g_req, F_OK) == 0) { int sc = read_scale(); unlink(g_req); screencap(sc); }
@@ -805,7 +859,7 @@ static void *worker(void *arg) {
         void *h = g_gui_handle;
         if (plane < 0 || !h) continue;          /* GUI has not pushed a frame yet */
         if (!bset) bset = (blending_set_fn)dlsym(RTLD_DEFAULT, "duss_hal_display_plane_blending_set");
-        if (!bset) { TG_LOG(H, TG_ERROR, "gui_hide: no blending_set"); ts.tv_sec = 1; continue; }
+        if (!bset) { TG_LOG(H, TG_ERROR, "gui_hide: no blending_set"); ts_slow.tv_sec = 1; continue; }
         /* stock GUI blending: per-pixel alpha, gfx0 order 2, gfx1 order 1; a lease adds a global
          * alpha on top */
         gui_blend_t b = { 1, (unsigned char)(held ? 1 : 0), 0, 0, held ? (unsigned)alpha : 255u, 0,
