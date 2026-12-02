@@ -82,4 +82,7 @@ int    mjpeg_encode_bgra(const uint8_t *bgra, int w, int h,
                          uint8_t **out, size_t *out_len);
 void   mjpeg_shutdown(void);
 
+/* ---- hwenc.c (hardware JPEG probe; not wired to the pipeline yet) -------- */
+int    hwenc_probe(void);
+
 #endif

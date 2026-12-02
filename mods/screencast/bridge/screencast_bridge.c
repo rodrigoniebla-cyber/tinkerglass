@@ -43,6 +43,7 @@ static int opt_once = 0;            /* exit on first client disconnect */
 static int opt_log_only = 0;        /* -L: no USB; log capture rate for timing tests */
 static uint32_t opt_pixfmt = SCREENCAST_PIXFMT_BGRA;  /* 1=BGRA, 3=MJPEG */
 static int opt_quality = 85;        /* MJPEG quality 1..100 */
+static int opt_hwenc_probe = 0;     /* --hwenc-probe: dlopen the hw JPEG HAL and exit */
 
 /* ---- globals ------------------------------------------------------------ */
 static FILE *g_log;
@@ -429,8 +430,9 @@ static int parse_args(int argc, char **argv) {
             else { fprintf(stderr, "bad --pixfmt=%s\n", v); return -1; }
         }
         else if (!strncmp(a, "--quality=", 10)) opt_quality = atoi(a + 10);
+        else if (!strcmp(a, "--hwenc-probe")) opt_hwenc_probe = 1;
         else if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
-            fprintf(stderr, "usage: screencast_bridge [--scale 1|2|4] [--fps N] [--pixfmt=bgra|mjpeg] [--quality=N] [--once] [-L]\n");
+            fprintf(stderr, "usage: screencast_bridge [--scale 1|2|4] [--fps N] [--pixfmt=bgra|mjpeg] [--quality=N] [--once] [-L] [--hwenc-probe]\n");
             return -1;
         } else {
             fprintf(stderr, "unknown arg: %s\n", a);
@@ -669,6 +671,12 @@ int main(int argc, char **argv) {
     /* Log file alongside pcdisplay's convention. */
     mkdir(tmp_path(""), 0755);                                     /* best-effort */
     g_log = fopen(tmp_path("bridge.log"), "w");
+
+    if (opt_hwenc_probe) {
+        int rc = hwenc_probe();
+        if (g_log) fclose(g_log);
+        return rc < 0 ? 3 : 0;
+    }
 
     int rc = session();
     bulk_close();
