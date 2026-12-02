@@ -88,7 +88,9 @@ int screencap_fetch(shot_t *out, int timeout_ms) {
         }
     }
 
-    struct timespec sleep_ts = { 0, 10 * 1000 * 1000 };
+    /* Tight 2 ms poll: core.display's worker wakes every 20 ms, so this just
+     * makes sure we don't add our own extra round of 10 ms sleep on top. */
+    struct timespec sleep_ts = { 0, 2 * 1000 * 1000 };
     uint64_t deadline = now_us() + (uint64_t)timeout_ms * 1000u;
     for (;;) {
         struct stat st;
@@ -120,6 +122,11 @@ int screencap_fetch(shot_t *out, int timeout_ms) {
     unlink(CAP_FILE);
     if (rc < 0) { vlog("screencap: short read of %s", CAP_FILE); return -EIO; }
     out->pts_us = now_us();
+
+    /* Pipeline: start producing the next frame on the goggles side while the
+     * caller is busy pushing this one over USB. Fire-and-forget; errors are
+     * caught on the next fetch (CAP_ERR branch above). */
+    (void)write_scale_file(g_scale);
     return 0;
 }
 

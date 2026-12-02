@@ -18,4 +18,7 @@ build/
 # web build inputs/outputs
 host/web/static/bundle/
 host/web/build/
+
+# cargo build output (eyepiece-pc submodule, or any stray cargo build at root)
+target/
 host/web/.svelte-kit/
