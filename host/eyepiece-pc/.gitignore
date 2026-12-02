@@ -1,0 +1,9 @@
+/target
+__pycache__/
+*.h264
+*.token
+**/node_modules/
+**/.svelte-kit/
+web/build/
+web/test-results/
+web/playwright-report/
