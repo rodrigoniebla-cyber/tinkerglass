@@ -227,6 +227,189 @@ static void write_ready(void) {
     close(fd);
 }
 
+/* ---- pipeline (3 slots, 2 worker threads) ------------------------------- *
+ *
+ *   capture ─► [cap queue] ─► encode ─► [enc queue] ─► send (main thread)
+ *
+ * We run with three physical slots. Each slot carries its shot_t (reused —
+ * screencap_fetch grows the slot's buffer on first use) and a MJPEG output
+ * buffer. The slots cycle free → captured → encoded → free as pointers move
+ * between three FIFOs guarded by a single mutex and three condvars.
+ *
+ * Why three threads instead of one? The old serial loop ran
+ *   screencap_fetch → mjpeg_encode_bgra → send_frame
+ * back-to-back. At 1080p that's ~5 ms shm + ~15 ms encode + ~5 ms USB each
+ * frame, serial — a 25 ms ceiling ≈ 40 fps even on a healthy device, and on
+ * hardware we only saw 13 fps because stages blocked each other. Splitting
+ * them turns the ceiling into the slowest single stage. The encoder is CPU
+ * so no amount of pipelining helps past what one core can do; but shm read
+ * and USB write run in parallel with encode, which is where the win is. */
+
+#define SC_SLOTS 6
+#define SC_ENC_THREADS 3
+
+typedef struct {
+    shot_t   shot;
+    uint8_t *jpg;
+    size_t   jpg_len;
+    uint64_t pts_us;
+    uint32_t flags;
+} sc_slot_t;
+
+static sc_slot_t g_slot[SC_SLOTS];
+
+static pthread_mutex_t g_q_mu     = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_q_cv_free = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  g_q_cv_cap  = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  g_q_cv_enc  = PTHREAD_COND_INITIALIZER;
+
+static int g_q_free[SC_SLOTS], g_q_free_n;
+static int g_q_cap [SC_SLOTS], g_q_cap_n;
+static int g_q_enc [SC_SLOTS], g_q_enc_n;
+
+/* Per-stage timing accumulators, printed every 5 s. */
+static uint64_t g_cap_us, g_cap_n;
+static uint64_t g_enc_us, g_enc_n;
+static uint64_t g_snd_us, g_snd_n;
+static uint64_t g_wait_free_us, g_wait_cap_us, g_wait_enc_us;
+static pthread_mutex_t g_stat_mu = PTHREAD_MUTEX_INITIALIZER;
+static void stat_add(uint64_t *acc, uint64_t *n, uint64_t v) {
+    pthread_mutex_lock(&g_stat_mu);
+    *acc += v;
+    (*n)++;
+    pthread_mutex_unlock(&g_stat_mu);
+}
+
+static void q_push(int *q, int *n, int v) { q[(*n)++] = v; }
+static int  q_pop (int *q, int *n) {
+    int v = q[0];
+    for (int i = 1; i < *n; i++) q[i-1] = q[i];
+    (*n)--;
+    return v;
+}
+
+static void q_wake_all(void) {
+    pthread_mutex_lock(&g_q_mu);
+    pthread_cond_broadcast(&g_q_cv_free);
+    pthread_cond_broadcast(&g_q_cv_cap);
+    pthread_cond_broadcast(&g_q_cv_enc);
+    pthread_mutex_unlock(&g_q_mu);
+}
+
+/* Capture thread: pace, screencap_fetch, hand to encode. One producer, so
+ * screencap.c's single-threaded globals (the shm socket) stay safe. */
+static void *cap_thread(void *_) {
+    (void)_;
+    const uint64_t period_us = 1000000u / (uint64_t)opt_fps;
+    uint64_t next = now_us();
+    while (!g_exit) {
+        uint64_t t = now_us();
+        if (t < next) {
+            uint64_t s = next - t;
+            if (s > 50000) s = 50000;                             /* responsive to signals */
+            struct timespec ts = { 0, (long)(s * 1000) };
+            nanosleep(&ts, NULL);
+            continue;
+        }
+        next += period_us;
+        if (next < t) next = t + period_us;                       /* fell behind */
+
+        uint64_t wait_t0 = now_us();
+        pthread_mutex_lock(&g_q_mu);
+        while (!g_exit && g_q_free_n == 0)
+            pthread_cond_wait(&g_q_cv_free, &g_q_mu);
+        if (g_exit) { pthread_mutex_unlock(&g_q_mu); break; }
+        int idx = q_pop(g_q_free, &g_q_free_n);
+        pthread_mutex_unlock(&g_q_mu);
+        uint64_t wait_dt = now_us() - wait_t0;
+
+        sc_slot_t *s = &g_slot[idx];
+        uint64_t t0 = now_us();
+        int rc = screencap_fetch(&s->shot, 500);
+        uint64_t dt = now_us() - t0;
+        if (rc == -EAGAIN) {
+            pthread_mutex_lock(&g_q_mu);
+            q_push(g_q_free, &g_q_free_n, idx);
+            pthread_cond_signal(&g_q_cv_free);
+            pthread_mutex_unlock(&g_q_mu);
+            continue;
+        }
+        if (rc < 0) {
+            vlog("cap: screencap_fetch=%d; exiting", rc);
+            g_exit = 1;
+            pthread_mutex_lock(&g_q_mu);
+            q_push(g_q_free, &g_q_free_n, idx);
+            pthread_mutex_unlock(&g_q_mu);
+            break;
+        }
+        s->pts_us = s->shot.pts_us;
+        s->flags  = 1u;                                           /* MJPEG/BGRA: every frame is key */
+        pthread_mutex_lock(&g_stat_mu);
+        g_cap_us += dt; g_cap_n++;
+        g_wait_free_us += wait_dt;
+        pthread_mutex_unlock(&g_stat_mu);
+
+        pthread_mutex_lock(&g_q_mu);
+        q_push(g_q_cap, &g_q_cap_n, idx);
+        pthread_cond_signal(&g_q_cv_cap);
+        pthread_mutex_unlock(&g_q_mu);
+    }
+    q_wake_all();
+    return NULL;
+}
+
+/* Encode thread: for MJPEG, compress to the slot's jpg buffer; for BGRA, the
+ * send side reads shot.bgra directly, so the stage is a pass-through. */
+static void *enc_thread(void *_) {
+    (void)_;
+    while (!g_exit) {
+        uint64_t wait_t0 = now_us();
+        pthread_mutex_lock(&g_q_mu);
+        while (!g_exit && g_q_cap_n == 0)
+            pthread_cond_wait(&g_q_cv_cap, &g_q_mu);
+        if (g_exit) { pthread_mutex_unlock(&g_q_mu); break; }
+        int idx = q_pop(g_q_cap, &g_q_cap_n);
+        pthread_mutex_unlock(&g_q_mu);
+        uint64_t wait_dt = now_us() - wait_t0;
+
+        sc_slot_t *s = &g_slot[idx];
+        int ok = 1;
+        uint64_t t0 = now_us();
+        if (opt_pixfmt == SCREENCAST_PIXFMT_MJPEG) {
+            uint8_t *jpg = NULL; size_t jpg_len = 0;
+            if (mjpeg_encode_bgra(s->shot.bgra, s->shot.w, s->shot.h,
+                                   &jpg, &jpg_len) < 0) {
+                vlog("enc: mjpeg_encode_bgra failed; dropping frame");
+                free(jpg);
+                ok = 0;
+            } else {
+                free(s->jpg);                                     /* swap, don't copy */
+                s->jpg = jpg;
+                s->jpg_len = jpg_len;
+            }
+        } else {
+            s->jpg_len = 0;
+        }
+        uint64_t dt = now_us() - t0;
+        pthread_mutex_lock(&g_stat_mu);
+        g_enc_us += dt; g_enc_n++;
+        g_wait_cap_us += wait_dt;
+        pthread_mutex_unlock(&g_stat_mu);
+
+        pthread_mutex_lock(&g_q_mu);
+        if (ok) {
+            q_push(g_q_enc, &g_q_enc_n, idx);
+            pthread_cond_signal(&g_q_cv_enc);
+        } else {
+            q_push(g_q_free, &g_q_free_n, idx);
+            pthread_cond_signal(&g_q_cv_free);
+        }
+        pthread_mutex_unlock(&g_q_mu);
+    }
+    q_wake_all();
+    return NULL;
+}
+
 /* ---- main loop ---------------------------------------------------------- */
 
 static int parse_args(int argc, char **argv) {
@@ -345,16 +528,43 @@ static int session(void) {
         vlog("send_info failed"); return -1;
     }
 
-    const uint64_t period_us = 1000000u / (uint64_t)opt_fps;
-    uint64_t next = now_us();
+    /* Prime the pipeline: all slots start on the free queue. */
+    for (int i = 0; i < SC_SLOTS; i++) {
+        memset(&g_slot[i], 0, sizeof g_slot[i]);
+        q_push(g_q_free, &g_q_free_n, i);
+    }
+
+    pthread_t cap_tid = 0;
+    pthread_t enc_tids[SC_ENC_THREADS] = {0};
+    int n_enc = 0;
+    if (pthread_create(&cap_tid, NULL, cap_thread, NULL) != 0) {
+        vlog("pthread_create cap: %s", strerror(errno));
+        return -1;
+    }
+    for (int i = 0; i < SC_ENC_THREADS; i++) {
+        if (pthread_create(&enc_tids[i], NULL, enc_thread, NULL) != 0) {
+            vlog("pthread_create enc[%d]: %s", i, strerror(errno));
+            if (n_enc == 0) {
+                g_exit = 1;
+                q_wake_all();
+                pthread_join(cap_tid, NULL);
+                return -1;
+            }
+            break;
+        }
+        n_enc++;
+    }
+    vlog("pipeline: %d slots, 1 cap + %d enc + 1 send", SC_SLOTS, n_enc);
+
     uint64_t sent = 0, last_log = now_us();
 
+    /* Send loop: drain PC messages, pop encoded slot, ship it. */
     while (!g_exit) {
         /* Drain any pending PC messages non-blockingly. */
         struct pollfd pfd = { .fd = g_cfd, .events = POLLIN };
         while (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN)) {
             if (recv_record(g_cfd, tag, body, sizeof body, &body_len) <= 0) {
-                vlog("client gone"); goto done;
+                vlog("client gone"); g_exit = 1; goto end_send;
             }
             if (!memcmp(tag, "PING", 4) && body_len >= 8) {
                 uint8_t pong[16];
@@ -365,55 +575,90 @@ static int session(void) {
                 memcpy(pong + 8, &du_be, 8);
                 send_record("PONG", pong, sizeof pong);
             } else if (!memcmp(tag, "QUIT", 4)) {
-                vlog("client QUIT"); goto done;
+                vlog("client QUIT"); g_exit = 1; goto end_send;
             } else {
                 vlog("protocol: unexpected %.4s", tag);
             }
             pfd.revents = 0;
         }
 
-        /* Pace. */
-        uint64_t t = now_us();
-        if (t < next) {
-            uint64_t s = next - t;
-            if (s > 50000) s = 50000;                              /* responsive to signals */
-            struct timespec ts = { 0, (long)(s * 1000) };
-            nanosleep(&ts, NULL);
-            continue;
+        /* Wait up to 5 ms for an encoded slot. Timed so we keep draining PC
+         * messages even when nothing's in flight. */
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_nsec += 5 * 1000 * 1000;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_nsec -= 1000000000L;
+            deadline.tv_sec  += 1;
         }
-        next += period_us;
-        if (next < t) next = t + period_us;                        /* fell behind */
+        int idx = -1;
+        uint64_t wait_t0 = now_us();
+        pthread_mutex_lock(&g_q_mu);
+        while (!g_exit && g_q_enc_n == 0) {
+            int wrc = pthread_cond_timedwait(&g_q_cv_enc, &g_q_mu, &deadline);
+            if (wrc == ETIMEDOUT) break;
+        }
+        if (!g_exit && g_q_enc_n > 0) idx = q_pop(g_q_enc, &g_q_enc_n);
+        pthread_mutex_unlock(&g_q_mu);
+        uint64_t wait_dt = now_us() - wait_t0;
+        if (idx < 0) continue;
 
-        int rc = screencap_fetch(&shot, 500);
-        if (rc == -EAGAIN) continue;                               /* core.display refused; retry */
-        if (rc < 0) { vlog("screencap_fetch: %d; exiting", rc); break; }
-
+        sc_slot_t *s = &g_slot[idx];
+        uint64_t t0 = now_us();
+        int send_rc;
         if (opt_pixfmt == SCREENCAST_PIXFMT_MJPEG) {
-            uint8_t *jpg = NULL; size_t jpg_len = 0;
-            if (mjpeg_encode_bgra(shot.bgra, shot.w, shot.h, &jpg, &jpg_len) < 0) {
-                vlog("mjpeg encode failed; skipping frame");
-                continue;
-            }
-            int send_rc = send_frame(shot.pts_us, 1u /* key */, jpg, jpg_len);
-            free(jpg);
-            if (send_rc < 0) { vlog("send_frame: client gone"); break; }
+            send_rc = send_frame(s->pts_us, s->flags, s->jpg, s->jpg_len);
         } else {
-            if (send_frame(shot.pts_us, 1u /* key: always for BGRA */,
-                            shot.bgra, (size_t)shot.w * (size_t)shot.h * 4u) < 0) {
-                vlog("send_frame: client gone");
-                break;
-            }
+            send_rc = send_frame(s->pts_us, s->flags, s->shot.bgra,
+                                  (size_t)s->shot.w * (size_t)s->shot.h * 4u);
         }
+        uint64_t dt = now_us() - t0;
+        pthread_mutex_lock(&g_stat_mu);
+        g_snd_us += dt; g_snd_n++;
+        g_wait_enc_us += wait_dt;
+        pthread_mutex_unlock(&g_stat_mu);
+
+        pthread_mutex_lock(&g_q_mu);
+        q_push(g_q_free, &g_q_free_n, idx);
+        pthread_cond_signal(&g_q_cv_free);
+        pthread_mutex_unlock(&g_q_mu);
+
+        if (send_rc < 0) { vlog("send_frame: client gone"); g_exit = 1; break; }
         sent++;
 
         if (now_us() - last_log > 5000000u) {
-            vlog("cast: %llu frames in last 5s", (unsigned long long)sent);
+            pthread_mutex_lock(&g_stat_mu);
+            uint64_t cn = g_cap_n, en = g_enc_n, sn = g_snd_n;
+            uint64_t ca = g_cap_us, ea = g_enc_us, sa = g_snd_us;
+            uint64_t wf = g_wait_free_us, wc = g_wait_cap_us, we = g_wait_enc_us;
+            g_cap_n = g_enc_n = g_snd_n = 0;
+            g_cap_us = g_enc_us = g_snd_us = 0;
+            g_wait_free_us = g_wait_cap_us = g_wait_enc_us = 0;
+            pthread_mutex_unlock(&g_stat_mu);
+            vlog("cast: %llu frames in last 5s | cap=%.1fms(wait_free=%.1fms) enc=%.1fms(wait_cap=%.1fms) snd=%.1fms(wait_enc=%.1fms)",
+                 (unsigned long long)sent,
+                 cn ? ca / 1000.0 / cn : 0.0, cn ? wf / 1000.0 / cn : 0.0,
+                 en ? ea / 1000.0 / en : 0.0, en ? wc / 1000.0 / en : 0.0,
+                 sn ? sa / 1000.0 / sn : 0.0, sn ? we / 1000.0 / sn : 0.0);
             sent = 0;
             last_log = now_us();
         }
     }
-done:
-    screencap_free(&shot);
+end_send:
+    g_exit = 1;
+    q_wake_all();
+    if (cap_tid) pthread_join(cap_tid, NULL);
+    for (int i = 0; i < n_enc; i++) pthread_join(enc_tids[i], NULL);
+
+    for (int i = 0; i < SC_SLOTS; i++) {
+        free(g_slot[i].shot.bgra);
+        g_slot[i].shot.bgra = NULL;
+        g_slot[i].shot.cap  = 0;
+        free(g_slot[i].jpg);
+        g_slot[i].jpg = NULL;
+        g_slot[i].jpg_len = 0;
+    }
+    screencap_free(&shot);                                        /* closes shm socket */
     return 0;
 }
 
