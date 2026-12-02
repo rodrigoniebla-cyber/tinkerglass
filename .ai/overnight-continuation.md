@@ -1,125 +1,113 @@
-# Overnight continuation brief — screencast throughput
+# Overnight continuation brief — screencast throughput (round 2)
 
-The user, rodrigoniebla, is working toward **stable 1920×1080 at 30-60 fps** on the DJI Goggles 3 screencast path over USB 2.0. Hardware is connected overnight at goggles serial 987654321ABCDEF, over ADB. The outgoing session committed the following to **`rodrigoniebla-cyber/tinkerglass`** on branch **`tinkerglass/main-review`** (HEAD 4c5f6c9 as of this handoff).
+**TL;DR of the previous session's work:**
+- Shared-memory capture (memfd_create + SCM_RIGHTS + filesystem Unix socket) landed and works under enforcing SELinux when the bridge is launched from the goggles' menu. **Measured 3 fps → 13 fps sustained at 1080p60/MJPEG q=75** on hardware; log-only capture (no USB, no encode) hit 52-55 fps.
+- MJPEG wire format (pixfmt=3), NEON libjpeg-turbo bundled with the mod, Receive tab decodes MJPEG with createImageBitmap.
+- Branch `tinkerglass/main-review` at HEAD `077e116` on `rodrigoniebla-cyber/tinkerglass`.
 
-Pick up from HEAD. Don't recreate anything that already exists. The user already approved autonomous commits and pushes to that branch.
+**Known wedge at handoff:** the device likely went offline from a perl-alarm-killed `tg screencast` test. ADB may show `offline`. **Only a power-cycle fixes this** (AGENTS.md). If adb isn't reachable, check `.ai/overnight-continuation.md` has not been clobbered, write a one-line note telling the user, re-schedule 5h later, and stop. Don't retry adb in a loop.
 
-## What's shipped
+Hardware: DJI Goggles 3 at serial `987654321ABCDEF`, connected overnight.
 
-1. **MJPEG wire format** (pixfmt=3): per-frame JPEG at configurable quality. Protocol v2.
-2. **NEON libjpeg-turbo 3.0.4** statically linked into the mod (prebuilt .a at `mods/screencast/bridge/third_party/libjpeg/prebuilt/aarch64/libjpeg.a`, ~280 KiB after `-Wl,--gc-sections`). `libs: ["m"]` only — no DT_NEEDED on libjpeg.
-3. **`staticlibs` support** in `host/cli/src/build.ts` + `BuildUnit` for shipping prebuilt archives with a mod.
-4. **HELO want_pixfmt** honoured by the bridge: web clients can request MJPEG without re-launching.
-5. **Receive tab decodes MJPEG** in `host/eyepiece-pc/web/src/lib/components/ReceivePanel.svelte` via `createImageBitmap + drawImage`. Added format/quality selectors.
-6. **core.display micro-opts**: `/proc/self/maps` cached across screencap calls; uncached-fb memcpy to a bounce buffer before `write()`.
-7. **`tg aio`** opens one Chrome `--app` window at eyepiece-pc's web UI (loads this tree's build via `EYEPIECE_WEB_DIR`).
-
-## Measured ceilings (end-to-end on hardware, MJPEG, quality=75)
-
-| Scale | Resolution | Shown fps | Bandwidth |
-|---|---|---|---|
-| 1 | 1920×1080 | ~3 | 0.8 MB/s |
-| 2 | 960×540 | ~8-9 | 0.5 MB/s |
-| 4 | 480×270 | ~11-13 | 0.2 MB/s |
-
-**None of the ceilings are USB-bound.** Verify this with `/vendor/tinkerglass/current/mods/screencast/bin/screencast_bridge --scale=1 --fps=60 -L` (capture-only, no USB, no encode) — you'll see the same ~3 fps at 1080p.
-
-## Diagnosed root cause
-
-Profiled on device with `clock_gettime` straddling the memcpy and write() inside `screencap()` in `device/core/display/display.c`:
-
-```
-screencap profile: memcpy=17394 us, write=79603 us   # scale=1
-screencap profile: memcpy=6082 us,  write=391518 us
-screencap profile: memcpy=6224 us,  write=110625 us
-```
-
-The `write()` of 8.3 MiB to `/data/vendor/tinkerglass/run/display/screencap.bgra` is the dominant cost: **80-390 ms per 1080p frame.** `/data` is `ext4 on /dev/block/by-name/userdata` (eMMC flash) mounted `data=ordered,nodelalloc,discard`. `nodelalloc` forces synchronous block allocation on every truncate/write. **No amount of encoder speed matters until this is fixed.**
-
-**mmap(MAP_SHARED) + msync(MS_ASYNC) was tried and did NOT help** (same ~3 fps). The mmap approach was reverted in the current HEAD; don't retry it.
-
-Writable tmpfs mounts (/tmp, /mnt) are blocked by SELinux from the `dji_glasses` domain — adb-shell `echo > /tmp/x` fails with EACCES. So the filesystem is a dead end.
-
-## The fix for next session: shared memory via memfd_create
-
-Replace the file-based BGRA handoff with an in-RAM shared mapping, sync'd via a tiny Unix-socket control plane.
-
-### Protocol sketch
-
-1. `core.display` opens a Unix abstract or filesystem-path listening socket at `<run>/display/screencap.sock` once at init.
-2. When a client (the bridge) connects:
-   - `core.display` creates a memfd with `memfd_create("screencap", MFD_CLOEXEC)`.
-   - `ftruncate(memfd, FRAME_SIZE)` (sized for the largest scale the client will ever ask).
-   - `mmap(... MAP_SHARED, memfd, 0)` on `core.display`'s side.
-   - Sends the memfd over the socket via `SCM_RIGHTS`, along with a small control header (w/h/scale).
-   - Bridge receives the fd, `mmap`s it.
-3. Per-frame loop:
-   - Client sends a one-byte request on the socket (`sendmsg` with scale/flags, non-blocking if possible).
-   - `core.display`'s worker reads it, runs the existing capture into the mmap'd region (just `memcpy` from framebuffer).
-   - Replies with a 4-byte `frame_id` ack on the socket.
-   - Client memcpy-reads the memfd (or uses it directly) — zero file I/O.
-
-This eliminates the ext4 writes entirely. Expected ceiling after this fix: memcpy throughput on the SoC (~1-2 GB/s) ⇒ 1080p60 is easily feasible from the capture side alone; the remaining bottleneck becomes JPEG encode (~15 ms/frame at 1080p with NEON turbo = 66 fps ceiling).
-
-### SELinux notes
-
-- `dji_glasses` (core.display) and `dji_services` (bridge) are different domains. Check what both can do with `unix_stream_socket` and `anon_inode`. The Verisilicon hub (`tinkerglass_hub`) already uses a Unix socket between these domains, so the pattern works.
-- If `memfd_create` is denied, fall back to `ashmem_create_region` on Android (same mechanism, older). `/dev/ashmem` is device-tree-standard on these builds.
-- `SCM_RIGHTS` for fd passing works between domains that have `fd use` for each other. Hub traffic again proves this works.
-
-### Code sketch
-
-Add in `device/core/display/display.c`:
-```c
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <linux/memfd.h>
-
-static int g_cap_sock = -1;
-// … on tg_mod_init, bind an abstract socket at "\0tinkerglass_screencap"
-// … spawn a thread that accepts, memfd_create's, sends fd, services requests
-```
-
-Add the matching read in `mods/screencast/bridge/screencap.c` (or a new `screencap_shm.c`). Keep the old file-based path for backward compatibility behind a probe — try the socket first, fall back if ENOENT.
-
-## Other work the user asked for, in order
-
-1. **VIDEO0 plane capture.** The user's screenshot showed a black center with HUD overlays — current screencap only captures the GUI plane. Fix: parallel `push_frame` detour for the VIDEO0 plane in `device/core/display/display.c`, exposed as a sibling `screencap-video.{req,bgra,err}` channel. See the handoff brief in the `/private/tmp/claude-501/*/scratchpad/screencast-v02-brief.md` of the outgoing session (and the README at `mods/screencast/README.md`'s "v0.2 plan" section) for more.
-2. **Hardware H.264/HEVC via lib_vc_encoder.so** (Verisilicon VC8000E). Symbol survey from the outgoing session:
-   - `lib_vc_encoder.so` has the high-level `VCEnc*` API (VCEncInit, VCEncSetCodingCtrl, VCEncSetRateCtrl, VCEncStrmStart, VCEncStrmEncode, VCEncStrmEnd, VCEncRelease).
-   - Reference header at `https://github.com/VeriSilicon/vpe/blob/master/sdk_inc/VC8000E/software/inc/hevcencapi.h` — proprietary ("confidential and proprietary"), so DO NOT vendor. Read for interop, define matching structs cleanroom under `mods/screencast/bridge/`.
-   - `lib264_drv.so` opens `/dev/codec-h264e`; underlying driver is J1 (Hantro H.264 IP). TAppEncoder at `/system/bin/TAppEncoder` is the HM reference and a working user of the API.
-3. **If these all land**, move on to other mods — but **stop and leave the user a short list of candidates rather than picking blind.** The user has not named a next mod. Candidates in the tree: `mods/background`, `mods/sounds`, `mods/pcdisplay`, `mods/template`.
-
-## How to run + verify
+## Environment
 
 ```bash
-# Build everything (needs ANDROID_NDK_HOME at /Users/rodrigoniebla/homebrew/share/android-ndk)
 export ANDROID_NDK_HOME=/Users/rodrigoniebla/homebrew/share/android-ndk
 export PATH="$HOME/.local/platform-tools:$PATH"
-
 cd /Users/rodrigoniebla/toolya
-./tg dev build --experimental
-./tg dev push --experimental
-
-# Capture-only microbench on device (no USB, no encode)
-adb shell 'pkill -9 -f screencast_bridge; export TG_RUN_DIR=/data/vendor/tinkerglass/run/screencast; /vendor/tinkerglass/current/mods/screencast/bin/screencast_bridge --scale=1 --fps=60 -L'
-
-# End-to-end measurement from Mac
-perl -e 'alarm(12); exec("./tg", "screencast", "--scale=1", "--fps=60", "--pixfmt=mjpeg", "--quality=75", "--out=/tmp/x.mjpeg")'
-ls -la /tmp/x.mjpeg
-adb shell 'cat /data/vendor/tinkerglass/run/screencast/bridge.log | tail -10'
+git pull tinkerglass-fork tinkerglass/main-review
 ```
 
-## Operational notes
+Push remote is **`tinkerglass-fork`** (= https://github.com/rodrigoniebla-cyber/tinkerglass). Don't push to `tinkerglass` or `upstream` (grom-labs/toolya is unrelated).
 
-- **Don't push to tinkerglass-org/* remotes.** Only to `tinkerglass-fork` (= `rodrigoniebla-cyber/tinkerglass`).
-- Commit every iteration (the user approved autonomy). Use `Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>` on commits.
-- If USB wedges, `adb devices` returns offline/absent → power-cycle the goggles (nothing else fixes it). The user may not be awake to do this; schedule a wakeup for later and move to other work if blocked.
-- If the device goes offline mid-build and doesn't come back after `adb kill-server && adb start-server`, treat as blocked, commit progress, document in a new scheduled-tasks note, and schedule another attempt 5h out.
-- The existing scheduled task is `screencast-overnight-continuation` — update it rather than making a new one each cycle. Each run should leave the next scheduled before the limit might hit.
-- The user's own `/Users/rodrigoniebla/.claude/CLAUDE.md` defines model routing. The user wants OPUS at high effort for this work (it's an "architecture / concurrency / migrations"-tier task).
+Attribution for commits: `Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>`.
 
-## Session done conditions
+## Current measured state (last verified in this session)
 
-The task is done when a `tg screencast --scale=1 --fps=30 --pixfmt=mjpeg --quality=75 --out=/tmp/x.mjpeg` run sustains **>=30 fps stably** for 30+ seconds (or MJPEG at 540p60 sustained). At that point, commit, push, update this brief with the new numbers, and move to the VIDEO0 plane work. The user's hard ceiling is 60 fps at 1080p; 30 fps is acceptable.
+Bridge launched via `tg screencast` (menu launch → dji_services domain, enforcing):
+
+| mode | scale | quality | fps shown | bandwidth |
+|---|---|---|---|---|
+| MJPEG | 1 (1920×1080) | 75 | ~13 | 5.4 MB/s |
+| *(scale 2/4 not re-measured after shm landed; test next)* | | | | |
+
+Capture-only via `-L` (no USB, no encode) at scale=1 in permissive: **52.75 fps**.
+Same test in enforcing (via menu-launched bridge, SELinux proper): **13 fps end-to-end**.
+
+**Gap to explain:** capture-only 52 fps vs end-to-end 13 fps. The encoder is ~15ms/frame at 1080p NEON, USB ~5ms at 200 KB. That leaves ~55ms unexplained per frame. Candidates:
+  1. The bridge's main loop serializes capture → encode → send; while USB is sending, the shm read is blocked. Fix: double-buffer at the bridge with a worker thread per stage.
+  2. core.display's worker thread runs `shm_serve_client` on the SAME thread as the GUI worker — a capture takes ~15ms in that thread and blocks other work. Fix: spawn a worker per shm client.
+  3. SELinux audit might be slowing cross-domain socket IO. Check `dmesg | grep avc`.
+
+## What to attack next, in order
+
+### 1. Verify & measure the shm path first
+
+Before new work, confirm the baseline is still there:
+
+```bash
+./tg screencast --scale=1 --fps=60 --pixfmt=mjpeg --quality=75 --out=/tmp/x.mjpeg &
+# Let it run ~10 s, Ctrl-C
+adb shell 'cat /data/vendor/tinkerglass/run/screencast/bridge.log | tail -5'
+# Expect: "screencap-shm: connected (max=1920x1080)"  then  "cast: 65 frames in last 5s"
+```
+
+If `connect: Permission denied` appears, the shm path lost (SELinux denied again). `./tg logs --since=session --grep=avc` to find the denial; the fix is likely a label mismatch on the socket (should inherit the run-dir label, but the server's `chmod(0666)` may not be enough if the TYPE label is wrong). Last-resort: fall back to the file path and move to #4.
+
+Test scale=2 (960×540) and scale=4 (480×270) end-to-end too — they likely hit 30-60 fps already since the per-frame memcpy is much smaller.
+
+### 2. Double-buffer the bridge pipeline (the likely 13→50 fps win)
+
+The current loop in `mods/screencast/bridge/screencast_bridge.c` session() runs:
+```
+screencap_fetch -> mjpeg_encode_bgra -> send_frame
+```
+serially per iteration. At 1080p that's ~15ms shm + ~15ms encode + ~5ms USB = ~35ms = 28 fps ceiling if perfectly serial. We see 13 fps so there's probably extra copy or waiting.
+
+Add a producer-consumer split: one thread does shm fetch into buffer A, another thread encodes buffer A → JPEG B, the main thread ships JPEG B over USB. Three threads, two ring slots. Shouldn't need more.
+
+Keep it simple — a single-producer / single-consumer ring of 3 slots, each carrying `{ shot_t, jpeg_buf }`. Use `sem_t` or a pthread_mutex + condvar.
+
+### 3. VIDEO0 plane hook (the "black video" fix the user reported)
+
+The user's screenshot showed HUD overlays on a black video field — current screencap only captures the GUI plane (`core.display`'s `push_frame` detour tracks only the GUI). Fix: add a parallel `push_frame` detour for the VIDEO0 plane. Expose through a new SHM channel or an additional reply header. See `mods/screencast/README.md` "v0.2 plan" and the previous handoff brief fragments in `scratchpad/screencast-v02-brief.md` of the last session.
+
+The cleanest extension to the current shm protocol: add a `source` byte to the per-frame request (`u8 scale + u8 source + u16 reserved`), where source: 0=GUI, 1=VIDEO0, 2=composite. Server picks the right plane; client doesn't need new wiring beyond a new request-building function.
+
+### 4. If shm is working and double-buffer pushed us past 30 fps, chase the hardware encoder
+
+Verisilicon VC8000E / H.264:
+  * High-level API lives in `/system/lib64/lib_vc_encoder.so` (symbols: `VCEncInit`, `VCEncSetCodingCtrl`, `VCEncSetRateCtrl`, `VCEncStrmStart`, `VCEncStrmEncode`, `VCEncStrmEnd`, `VCEncRelease`).
+  * H.264 lower-level at `/system/lib64/lib264_drv.so` (J1 driver for `/dev/codec-h264e`).
+  * Reference header: `https://github.com/VeriSilicon/vpe/blob/master/sdk_inc/VC8000E/software/inc/hevcencapi.h` — **proprietary, do NOT vendor**. Read for interop and define cleanroom-rewritten structs/function pointers in `mods/screencast/bridge/hwenc.c`. The TAppEncoder at `/system/bin/TAppEncoder` is a working user of the same API.
+  * Model its shape on `mods/pcdisplay/bridge/hwdec.c` (which uses the Verisilicon VC8000D decoder the same way with documented struct offsets from binary analysis).
+
+### 5. If all three land and 1080p30+ is stable, STOP
+
+Leave the user a 3-item candidate list of other mods to pick — don't pick one blind:
+  * `mods/background` — background image during disconnect
+  * `mods/sounds` — audio feedback (chimes, etc.)
+  * `mods/template` — scaffolding for new mods
+  * `mods/pcdisplay` — PC→goggles direction; may have perf gains from the shm work too
+
+## Operational guardrails
+
+- **Commit every real iteration** and push to `tinkerglass-fork`. The user approved overnight autonomy for this branch.
+- **USB wedge recovery**: only a goggles power-cycle fixes it (AGENTS.md). If `adb devices` shows "offline" and `adb reconnect` doesn't help within 10s, commit progress, write a note in `.ai/overnight-continuation.md`, and schedule the next continuation 5 hours out. Don't retry adb in a tight loop.
+- **Perl-alarm kill pattern** — when timing a `tg screencast` test, `perl -e 'alarm(N); exec(...)'` works, but a SIGALRM kills the client without a QUIT so WebUSB cleanup doesn't run on the host side. Prefer: start CLI in background, `sleep N`, `kill` the CLI with SIGTERM (the CLI handles that), then wait for exit. Or implement a `--duration=N` flag on `tg screencast` that self-exits cleanly after N seconds.
+- **AGENTS.md absolute rules** (never violate):
+  1. Never write `/system`.
+  2. Never run DJI self-test scripts (`test_fan*.sh`, `temperature_get_soc.sh`, `sis_test*.sh`, `dji_production_check_*`, `get_temperature.sh`).
+  3. Nothing from a firmware dump in the repo (no DJI files, no decompiled code, no device serials or keys).
+- **Model/effort routing** per `/Users/rodrigoniebla/CLAUDE.md`: this is architecture/concurrency/migrations-tier work → opus, high effort.
+- The **scheduled task** that fires you is `screencast-overnight-continuation`. Update the SAME task (`mcp__scheduled-tasks__update_scheduled_task` with its taskId) rather than making a new one. Set `fireAt` to 5 hours after your current moment. Rewrite the prompt with:
+  - a one-line summary of what you shipped this session
+  - a one-line summary of what blocked you (if anything)
+  - everything else in the current prompt, unchanged.
+- **Rewrite THIS file** in-place at the end of each session with your updated findings/ceilings/next-step.
+
+## Session done condition
+
+Task is done when `tg screencast --scale=1 --fps=30 --pixfmt=mjpeg --quality=75 --out=/tmp/x.mjpeg` sustains **≥30 fps stably for 30+ seconds** on hardware. Then commit, push, update this brief, and move to the VIDEO0 plane hook.
+
+The user's hard goal is 1080p60. 1080p30 is acceptable. Lower-than-goal is still a ship-able intermediate as long as the user has something better than today.
