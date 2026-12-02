@@ -1,46 +1,60 @@
-/*
- * Minimal jconfig.h for linking against the goggles' /system/lib64/libjpeg.so
- * (libjpeg-turbo). These flags correspond to libjpeg-turbo 3.x built with the
- * standard set; HAVE_PROTOTYPES and HAVE_UNSIGNED_CHAR/SHORT etc. have been
- * stable since libjpeg 6b (1998), so these settings cover any libjpeg-turbo
- * build that advertises API v62 (which is what libjpeg has used since v6b).
- *
- * We do NOT bundle libjpeg; we link dynamically against the device's own
- * copy, and the struct layouts we touch (jpeg_compress_struct,
- * jpeg_error_mgr) are part of the stable public ABI.
- *
- * Headers: BSD / IJG License (compatible with AGPL-3.0-or-later).
+/* Version ID for the JPEG library.
+ * Might be useful for tests like "#if JPEG_LIB_VERSION >= 60".
  */
-#ifndef JCONFIG_H
-#define JCONFIG_H
+#define JPEG_LIB_VERSION  62
 
-/* The on-device /system/lib64/libjpeg.so exposes the v6b (62) ABI, even
- * though it's actually libjpeg-turbo under the hood. The struct layouts
- * match v62, so we pin that version and use libjpeg-turbo 1.5.3-era
- * headers (same ABI, with the JCS_EXT_BGRA extension). */
-#define JPEG_LIB_VERSION 62
+/* libjpeg-turbo version */
+#define LIBJPEG_TURBO_VERSION  3.0.4
 
-#define LIBJPEG_TURBO_VERSION 1.5.3
-#define LIBJPEG_TURBO_VERSION_NUMBER 1005003
+/* libjpeg-turbo version in integer form */
+#define LIBJPEG_TURBO_VERSION_NUMBER  3000004
 
+/* Support arithmetic encoding when using 8-bit samples */
 #define C_ARITH_CODING_SUPPORTED 1
+
+/* Support arithmetic decoding when using 8-bit samples */
 #define D_ARITH_CODING_SUPPORTED 1
 
-#define MEM_SRCDST_SUPPORTED 1
+/* Support in-memory source/destination managers */
+#define MEM_SRCDST_SUPPORTED  1
 
+/* Use accelerated SIMD routines when using 8-bit samples */
 #define WITH_SIMD 1
 
-#define BITS_IN_JSAMPLE 8
+/* This version of libjpeg-turbo supports run-time selection of data precision,
+ * so BITS_IN_JSAMPLE is no longer used to specify the data precision at build
+ * time.  However, some downstream software expects the macro to be defined.
+ * Since 12-bit data precision is an opt-in feature that requires explicitly
+ * calling 12-bit-specific libjpeg API functions and using 12-bit-specific data
+ * types, the unmodified portion of the libjpeg API still behaves as if it were
+ * built for 8-bit precision, and JSAMPLE is still literally an 8-bit data
+ * type.  Thus, it is correct to define BITS_IN_JSAMPLE to 8 here.
+ */
+#ifndef BITS_IN_JSAMPLE
+#define BITS_IN_JSAMPLE  8
+#endif
 
-#define HAVE_PROTOTYPES 1
-#define HAVE_UNSIGNED_CHAR 1
-#define HAVE_UNSIGNED_SHORT 1
-#undef HAVE_LOCALE_H
-#define HAVE_STDDEF_H 1
-#define HAVE_STDLIB_H 1
-#define NEED_SYS_TYPES_H 1
-#undef NEED_BSD_STRINGS
-#undef INCOMPLETE_TYPES_BROKEN
+#ifdef _WIN32
+
 #undef RIGHT_SHIFT_IS_UNSIGNED
 
-#endif /* JCONFIG_H */
+/* Define "boolean" as unsigned char, not int, per Windows custom */
+#ifndef __RPCNDR_H__            /* don't conflict if rpcndr.h already read */
+typedef unsigned char boolean;
+#endif
+#define HAVE_BOOLEAN            /* prevent jmorecfg.h from redefining it */
+
+/* Define "INT32" as int, not long, per Windows custom */
+#if !(defined(_BASETSD_H_) || defined(_BASETSD_H))   /* don't conflict if basetsd.h already read */
+typedef short INT16;
+typedef signed int INT32;
+#endif
+#define XMD_H                   /* prevent jmorecfg.h from redefining it */
+
+#else
+
+/* Define if your (broken) compiler shifts signed values as if they were
+   unsigned. */
+/* #undef RIGHT_SHIFT_IS_UNSIGNED */
+
+#endif

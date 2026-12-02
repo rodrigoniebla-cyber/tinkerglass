@@ -19,7 +19,9 @@
     "bins": {
       "screencast_bridge": {
         "src": ["bridge/screencast_bridge.c", "bridge/screencap.c", "bridge/usb_bulk.c", "bridge/mjpeg.c"],
-        "libs": ["m", "dl"]
+        "include": ["bridge/third_party/libjpeg"],
+        "staticlibs": ["bridge/third_party/libjpeg/prebuilt/aarch64/libjpeg.a"],
+        "libs": ["m"]
       }
     }
   },
