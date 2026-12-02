@@ -22,6 +22,8 @@ const DEFAULT_FPS = 15;
 export interface ScreencastOpts {
   scale?: 1 | 2 | 4;
   fps?: number;
+  pixfmt?: "mjpeg" | "bgra";
+  quality?: number;
   /** Where frames go. Default: ffplay window (interactive) or stdout (piped). */
   sink?: "ffplay" | "stdout" | "file";
   file?: string;
@@ -114,29 +116,45 @@ async function sendRecord(pipe: UsbInterface, tag: string, body: Uint8Array): Pr
   await pipe.send(buf);
 }
 
+const PIXFMT_BGRA = 1;
+const PIXFMT_MJPEG = 3;
+
 /** Pick the frame destination. ffplay is spawned once we know W/H. */
-function makeSink(opts: ScreencastOpts, w: number, h: number, fps: number): { stream: Writable; cleanup: () => void } {
+function makeSink(opts: ScreencastOpts, w: number, h: number, fps: number, pixfmt: number): { stream: Writable; cleanup: () => void } {
   const sink = opts.sink ?? (process.stdout.isTTY ? "ffplay" : "stdout");
+  const pfLabel = pixfmt === PIXFMT_MJPEG ? "MJPEG" : "BGRA";
   if (sink === "stdout") {
-    opts.log(`writing raw BGRA to stdout — decode with: ffplay -f rawvideo -pixel_format bgra -video_size ${w}x${h} -framerate ${fps} -`);
+    if (pixfmt === PIXFMT_MJPEG) {
+      opts.log(`writing MJPEG (concatenated JPEG frames) to stdout — decode with: ffplay -f mjpeg -framerate ${fps} -`);
+    } else {
+      opts.log(`writing raw BGRA to stdout — decode with: ffplay -f rawvideo -pixel_format bgra -video_size ${w}x${h} -framerate ${fps} -`);
+    }
     return { stream: process.stdout, cleanup: () => {} };
   }
   if (sink === "file") {
     if (!opts.file) throw new Error("--out needs a file path");
     const ws = createWriteStream(opts.file);
-    opts.log(`writing raw BGRA to ${opts.file} (${w}x${h}@${fps}, pixfmt BGRA)`);
+    opts.log(`writing ${pfLabel} to ${opts.file} (${w}x${h}@${fps}, pixfmt ${pfLabel})`);
     return { stream: ws, cleanup: () => ws.end() };
   }
   // ffplay
-  const args = [
-    "-loglevel", "warning",
-    "-f", "rawvideo",
-    "-pixel_format", "bgra",
-    "-video_size", `${w}x${h}`,
-    "-framerate", String(fps),
-    "-i", "-",
-    "-window_title", `tinkerglass screencast ${w}x${h}@${fps}`,
-  ];
+  const args = pixfmt === PIXFMT_MJPEG
+    ? [
+        "-loglevel", "warning",
+        "-f", "mjpeg",
+        "-framerate", String(fps),
+        "-i", "-",
+        "-window_title", `tinkerglass screencast ${w}x${h}@${fps} MJPEG`,
+      ]
+    : [
+        "-loglevel", "warning",
+        "-f", "rawvideo",
+        "-pixel_format", "bgra",
+        "-video_size", `${w}x${h}`,
+        "-framerate", String(fps),
+        "-i", "-",
+        "-window_title", `tinkerglass screencast ${w}x${h}@${fps} BGRA`,
+      ];
   let child: ChildProcess;
   try { child = spawn("ffplay", args, { stdio: ["pipe", "inherit", "inherit"] }); }
   catch (e) { throw new Error(`ffplay not found: ${(e as Error).message}. Install ffmpeg or run: tg screencast --out frames.raw`); }
@@ -155,6 +173,8 @@ export async function screencast(opts: ScreencastOpts): Promise<void> {
   const args: string[] = [];
   if (opts.scale) args.push(`--scale=${opts.scale}`);
   if (opts.fps) args.push(`--fps=${opts.fps}`);
+  if (opts.pixfmt) args.push(`--pixfmt=${opts.pixfmt}`);
+  if (opts.quality) args.push(`--quality=${opts.quality}`);
   await launchApp(adbDev, "screencast", args).catch((e) => {
     throw new Error(`could not launch screencast on the goggles (is a session running?): ${(e as Error).message}`);
   });
@@ -171,9 +191,12 @@ export async function screencast(opts: ScreencastOpts): Promise<void> {
   catch (e) { throw new Error(`cannot claim the video interface: ${(e as Error).message}`); }
 
   // Say hello; the bridge replies with INFO, then starts sending FRAM records.
+  // want_pixfmt is advisory — the bridge's --pixfmt flag (from launchApp above)
+  // is what actually chooses the format today; bridges on protocol v2+ may
+  // honour this to negotiate without a relaunch.
   const hello = new Uint8Array(8);
-  putBe32(hello, 0, 1);             // version
-  putBe32(hello, 4, 1);             // want_pixfmt: 1 = BGRA
+  putBe32(hello, 0, 2);             // protocol version (v2 = MJPEG added)
+  putBe32(hello, 4, opts.pixfmt === "mjpeg" ? PIXFMT_MJPEG : PIXFMT_BGRA);
   await sendRecord(pipe, "HELO", hello);
 
   interface Sink { stream: Writable; cleanup: () => void }
@@ -192,9 +215,10 @@ export async function screencast(opts: ScreencastOpts): Promise<void> {
   process.on("SIGTERM", () => { stop().finally(() => process.exit(0)); });
 
   await readLoop(pipe,
-    (w, h, fps) => {
-      opts.log(`bridge INFO: ${w}x${h}@${fps} BGRA`);
-      setSink(makeSink(opts, w, h, fps));
+    (w, h, fps, pixfmt) => {
+      const pfLabel = pixfmt === PIXFMT_MJPEG ? "MJPEG" : "BGRA";
+      opts.log(`bridge INFO: ${w}x${h}@${fps} ${pfLabel}`);
+      setSink(makeSink(opts, w, h, fps, pixfmt));
     },
     (bytes) => {
       if (!sink) return;

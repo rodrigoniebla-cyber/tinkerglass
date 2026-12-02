@@ -18,8 +18,8 @@
   "build": {
     "bins": {
       "screencast_bridge": {
-        "src": ["bridge/screencast_bridge.c", "bridge/screencap.c", "bridge/usb_bulk.c"],
-        "libs": ["m"]
+        "src": ["bridge/screencast_bridge.c", "bridge/screencap.c", "bridge/usb_bulk.c", "bridge/mjpeg.c"],
+        "libs": ["m", "dl"]
       }
     }
   },
@@ -30,8 +30,11 @@
   ],
   "web": { "panel": "web/Panel.svelte" },
   "config": {
-    "scale": { "type": "enum", "label": "Capture size", "default": "960x540",
-               "options": ["1920x1080", "960x540", "480x270"], "live": false },
-    "fps":   { "type": "int",  "label": "Frames per second", "default": 15, "min": 1, "max": 30, "step": 1, "live": false }
+    "scale":   { "type": "enum", "label": "Capture size", "default": "960x540",
+                 "options": ["1920x1080", "960x540", "480x270"], "live": false },
+    "fps":     { "type": "int",  "label": "Frames per second", "default": 30, "min": 1, "max": 60, "step": 1, "live": false },
+    "pixfmt":  { "type": "enum", "label": "Pixel format", "default": "mjpeg",
+                 "options": ["mjpeg", "bgra"], "live": false },
+    "quality": { "type": "int",  "label": "JPEG quality (mjpeg only)", "default": 85, "min": 1, "max": 100, "step": 1, "live": false }
   }
 }

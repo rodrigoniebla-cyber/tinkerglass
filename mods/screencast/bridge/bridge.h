@@ -31,15 +31,17 @@
  * goggles -> PC tags:
  *   "INFO"  [u32 w][u32 h][u32 fps_num][u32 fps_den][u32 pixfmt][u32 version]
  *             pixfmt: 1 = BGRA (row-major, straight alpha from the GUI plane),
- *                     2 = H264 Annex-B (future).
+ *                     2 = H264 Annex-B (future — hardware encode via lib_vc_encoder.so),
+ *                     3 = MJPEG (JFIF-framed JPEG per frame, libjpeg-turbo).
  *   "FRAM"  [u64 pts_us_be][u32 flags_be][ frame bytes ... ]
- *             flags bit 0: keyframe (always set for BGRA; set at IDR for H264).
+ *             flags bit 0: keyframe (always set for BGRA/MJPEG; set at IDR for H264).
  *   "PONG"  [u64 pc_us_be][u64 device_us_be]
  *   "DONE"  ASCII reason (no trailing NUL).
  */
-#define SCREENCAST_PROTO_VERSION 1u
+#define SCREENCAST_PROTO_VERSION 2u
 #define SCREENCAST_PIXFMT_BGRA   1u
 #define SCREENCAST_PIXFMT_H264   2u
+#define SCREENCAST_PIXFMT_MJPEG  3u
 #define SCREENCAST_MAX_RECORD    (16u << 20)
 #define SCREENCAST_LENGTH_PREFIX 4
 
@@ -67,5 +69,17 @@ typedef struct {
 int  screencap_init(int scale);
 int  screencap_fetch(shot_t *out, int timeout_ms);  /* 0 ok, <0 error */
 void screencap_free(shot_t *s);
+
+/* ---- mjpeg.c ------------------------------------------------------------- */
+/* libjpeg-turbo on /system/lib64/libjpeg.so. Opens on first use. All failures
+ * reported through vlog; returns <0 if unavailable or encoding fails. */
+int    mjpeg_available(void);                    /* 1 if libjpeg was loadable */
+int    mjpeg_init(int quality);                  /* 0 ok; sets global quality 1..100 */
+/* Encode `in` (BGRA, w*h*4) into a JPEG byte stream. `*out` is a malloc'd
+ * buffer owned by the caller; `*out_len` holds its size. Returns 0 on
+ * success, <0 on failure. */
+int    mjpeg_encode_bgra(const uint8_t *bgra, int w, int h,
+                         uint8_t **out, size_t *out_len);
+void   mjpeg_shutdown(void);
 
 #endif

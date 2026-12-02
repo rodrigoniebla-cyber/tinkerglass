@@ -38,9 +38,11 @@
 
 /* ---- options ------------------------------------------------------------ */
 static int opt_scale = 2;           /* 1 | 2 | 4 */
-static int opt_fps = 15;            /* 1..30 */
+static int opt_fps = 15;            /* 1..60 */
 static int opt_once = 0;            /* exit on first client disconnect */
 static int opt_log_only = 0;        /* -L: no USB; log capture rate for timing tests */
+static uint32_t opt_pixfmt = SCREENCAST_PIXFMT_BGRA;  /* 1=BGRA, 3=MJPEG */
+static int opt_quality = 85;        /* MJPEG quality 1..100 */
 
 /* ---- globals ------------------------------------------------------------ */
 static FILE *g_log;
@@ -236,8 +238,16 @@ static int parse_args(int argc, char **argv) {
         else if (!strncmp(a, "--fps=", 6)) opt_fps = atoi(a + 6);
         else if (!strcmp(a, "--once")) opt_once = 1;
         else if (!strcmp(a, "-L") || !strcmp(a, "--log-only")) opt_log_only = 1;
+        else if (!strncmp(a, "--pixfmt=", 9)) {
+            const char *v = a + 9;
+            if (!strcmp(v, "bgra") || !strcmp(v, "BGRA")) opt_pixfmt = SCREENCAST_PIXFMT_BGRA;
+            else if (!strcmp(v, "mjpeg") || !strcmp(v, "MJPEG") || !strcmp(v, "jpeg"))
+                opt_pixfmt = SCREENCAST_PIXFMT_MJPEG;
+            else { fprintf(stderr, "bad --pixfmt=%s\n", v); return -1; }
+        }
+        else if (!strncmp(a, "--quality=", 10)) opt_quality = atoi(a + 10);
         else if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
-            fprintf(stderr, "usage: screencast_bridge [--scale 1|2|4] [--fps N] [--once] [-L]\n");
+            fprintf(stderr, "usage: screencast_bridge [--scale 1|2|4] [--fps N] [--pixfmt=bgra|mjpeg] [--quality=N] [--once] [-L]\n");
             return -1;
         } else {
             fprintf(stderr, "unknown arg: %s\n", a);
@@ -245,7 +255,9 @@ static int parse_args(int argc, char **argv) {
         }
     }
     if (opt_fps < 1) opt_fps = 1;
-    if (opt_fps > 30) opt_fps = 30;
+    if (opt_fps > 60) opt_fps = 60;
+    if (opt_quality < 1) opt_quality = 1;
+    if (opt_quality > 100) opt_quality = 100;
     return 0;
 }
 
@@ -300,9 +312,17 @@ static int session(void) {
     }
     vlog("client connected; starting cast");
 
+    /* Init MJPEG encoder if asked. Fall back to BGRA on failure. */
+    if (opt_pixfmt == SCREENCAST_PIXFMT_MJPEG) {
+        if (mjpeg_init(opt_quality) < 0) {
+            vlog("mjpeg init failed; falling back to BGRA");
+            opt_pixfmt = SCREENCAST_PIXFMT_BGRA;
+        }
+    }
+
     /* INFO + first frame. */
     if (send_info(TG_SCREEN_W / opt_scale, TG_SCREEN_H / opt_scale, opt_fps,
-                  SCREENCAST_PIXFMT_BGRA) < 0) {
+                  opt_pixfmt) < 0) {
         vlog("send_info failed"); return -1;
     }
 
@@ -349,10 +369,21 @@ static int session(void) {
         if (rc == -EAGAIN) continue;                               /* core.display refused; retry */
         if (rc < 0) { vlog("screencap_fetch: %d; exiting", rc); break; }
 
-        if (send_frame(shot.pts_us, 1u /* key: always for BGRA */,
-                        shot.bgra, (size_t)shot.w * (size_t)shot.h * 4u) < 0) {
-            vlog("send_frame: client gone");
-            break;
+        if (opt_pixfmt == SCREENCAST_PIXFMT_MJPEG) {
+            uint8_t *jpg = NULL; size_t jpg_len = 0;
+            if (mjpeg_encode_bgra(shot.bgra, shot.w, shot.h, &jpg, &jpg_len) < 0) {
+                vlog("mjpeg encode failed; skipping frame");
+                continue;
+            }
+            int send_rc = send_frame(shot.pts_us, 1u /* key */, jpg, jpg_len);
+            free(jpg);
+            if (send_rc < 0) { vlog("send_frame: client gone"); break; }
+        } else {
+            if (send_frame(shot.pts_us, 1u /* key: always for BGRA */,
+                            shot.bgra, (size_t)shot.w * (size_t)shot.h * 4u) < 0) {
+                vlog("send_frame: client gone");
+                break;
+            }
         }
         sent++;
 

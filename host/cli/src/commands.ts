@@ -482,11 +482,9 @@ register("doctor", {
 });
 
 register("screencast", {
-  summary: "USB video: receive the goggles' screen here (and info on sending the other way)",
-  usage: "tg screencast [--scale=1|2|4] [--fps=N] [--out=file.raw|--stdout] [--serial=S] [--send]",
+  summary: "USB video: receive the goggles' screen here (BGRA or MJPEG; MJPEG fits 1080p30)",
+  usage: "tg screencast [--scale=1|2|4] [--fps=N] [--pixfmt=mjpeg|bgra] [--quality=N] [--out=file.raw|.mjpeg|--stdout] [--serial=S] [--send]",
   run: async (a, out) => {
-    // `--send` is the other direction of USB video; it has no CLI yet (encoding
-    // belongs in the browser or in eyepiece-pc), so point there and stop.
     if (a.flags.has("send")) {
       out(
         "to send this PC's screen to the goggles, open `tg web` and pick PC Display,\n" +
@@ -499,13 +497,21 @@ register("screencast", {
     const scale = flagStr(a, "scale") ? Number(flagStr(a, "scale")) : undefined;
     const fps = flagStr(a, "fps") ? Number(flagStr(a, "fps")) : undefined;
     if (scale !== undefined && ![1, 2, 4].includes(scale)) throw new Error("--scale must be 1, 2 or 4");
-    if (fps !== undefined && (fps < 1 || fps > 30)) throw new Error("--fps must be 1..30");
+    if (fps !== undefined && (fps < 1 || fps > 60)) throw new Error("--fps must be 1..60");
+    const pixfmtArg = flagStr(a, "pixfmt");
+    if (pixfmtArg !== undefined && !["mjpeg", "bgra"].includes(pixfmtArg))
+      throw new Error("--pixfmt must be 'mjpeg' or 'bgra'");
+    const qualityArg = flagStr(a, "quality") ? Number(flagStr(a, "quality")) : undefined;
+    if (qualityArg !== undefined && (qualityArg < 1 || qualityArg > 100))
+      throw new Error("--quality must be 1..100");
     const outFile = flagStr(a, "out");
     const sink: "ffplay" | "stdout" | "file" =
       outFile ? "file" : a.flags.has("stdout") ? "stdout" : "ffplay";
     await screencast({
       scale: scale as 1 | 2 | 4 | undefined,
       fps,
+      pixfmt: pixfmtArg as "mjpeg" | "bgra" | undefined,
+      quality: qualityArg,
       sink,
       file: outFile,
       serial: serial(a),
