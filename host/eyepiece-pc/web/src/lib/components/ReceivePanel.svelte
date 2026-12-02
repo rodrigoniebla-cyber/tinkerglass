@@ -4,17 +4,19 @@
   // tinkerglass video USB interface and cannot run at the same time.
   //
   // This panel talks to the goggles' `screencast_bridge` directly through
-  // WebUSB; it does not go through eyepiece-pc's own Rust RPC. The bridge is
-  // the one shipped in the tinkerglass Screen Cast mod. For now the user
-  // launches it from the goggles' More → Screen Cast (eyepiece-pc has no
-  // launcher for it yet; a Rust-side auto-launch is the obvious next step).
+  // WebUSB; it does not go through eyepiece-pc's own Rust RPC. Start first
+  // asks tinkerglass' control 0 to launch the Screen Cast bridge (so the user
+  // does not have to open More → Screen Cast themselves), then claims the
+  // video interface and streams. The bridge is the one shipped in the
+  // tinkerglass Screen Cast mod.
   //
   // Wire format: BGRA or MJPEG records (see mods/screencast/bridge/bridge.h).
-  // MJPEG at scale=1 (1920x1080) q=75 holds ~35 fps on hardware; BGRA at
-  // scale=1 is bandwidth-capped on USB 2.0 and only useful for slower
-  // scales. Hardware H.264 on the goggles is still the path to a stable
-  // 1080p60.
+  // MJPEG at scale=1 (1920x1080) q=75 sustains ~35 fps on hardware (3-encoder
+  // pipeline on the goggles' spare A55 cores). BGRA at scale=1 is
+  // bandwidth-capped on USB 2.0 and only useful for slower scales. Hardware
+  // JPEG (Verisilicon ienc on /dev/ienc0) is the path to a stable 1080p60.
   import { onDestroy } from "svelte";
+  import { launchOnGoggles } from "../screencast-launch";
 
   // DJI goggles USB vendor id; the tinkerglass video interface uses protocol 3.
   const DJI_VID = 0x2ca3;
@@ -179,6 +181,18 @@
       if (!dev) throw new Error("no device chosen");
       if (!dev.opened) await dev.open();
       if (!dev.configuration) await dev.selectConfiguration(1);
+
+      // Ask tinkerglass to launch the Screen Cast bridge on the goggles.
+      // The bridge will take over the video interface and write its `ready`
+      // file; the Launch answer returns once that happens.
+      note = "launching Screen Cast on the goggles…";
+      const args = [`--scale=${scale}`, `--fps=${fps}`, `--pixfmt=${pixfmt}`];
+      if (pixfmt === "mjpeg") args.push(`--quality=${quality}`);
+      const launched = await launchOnGoggles(dev, "screencast", args, { readyTimeoutMs: 10_000 });
+      note = launched.alreadyRunning
+        ? `took over the running Screen Cast bridge (tinkerglass ${launched.version})`
+        : `started Screen Cast on the goggles (tinkerglass ${launched.version})`;
+
       ({ iface, epIn, epOut } = pickVideoInterface(dev));
       await dev.claimInterface(iface);
 
@@ -216,16 +230,17 @@
     <h2>Receive the goggles' screen</h2>
     <p class="muted small">
       Live view of the goggles' own screen on this Mac, over USB.
-      Start <strong>More → Screen Cast</strong> on the goggles first, then click Start below.
-      The send direction (this tab's peer, PC Display) can't run at the same time — stop one before using the other.
+      Click Start — the bridge on the goggles launches on its own. The send
+      direction (this tab's peer, PC Display) can't run at the same time, so
+      stop one before using the other.
     </p>
   </header>
 
   <div class="note small" role="note">
-    MJPEG tops out around 3 fps at 1920×1080 or 9 fps at 960×540 right now —
-    core.display writes the BGRA frame to flash on each capture, which caps
-    throughput before encode or USB are involved. Shared-memory (memfd) and
-    the Verisilicon hardware encoder are the paths to 1080p30/60.
+    MJPEG at 1920×1080 sustains ~35 fps on hardware (3-encoder pipeline on
+    the spare A55 cores); 960×540 is faster and 480×270 is faster still.
+    BGRA at 1920×1080 saturates USB 2.0 and is only useful at smaller sizes.
+    Hardware JPEG (Verisilicon ienc) is the path to a stable 1080p60.
   </div>
 
   {#if !running}
