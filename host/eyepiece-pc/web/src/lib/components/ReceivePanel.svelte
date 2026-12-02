@@ -3,12 +3,15 @@
   // peer) is PC Display, provided by the rest of eyepiece-pc; both share the
   // tinkerglass video USB interface and cannot run at the same time.
   //
-  // This panel talks to the goggles' `screencast_bridge` directly through
-  // WebUSB; it does not go through eyepiece-pc's own Rust RPC. Start first
-  // asks tinkerglass' control 0 to launch the Screen Cast bridge (so the user
-  // does not have to open More → Screen Cast themselves), then claims the
-  // video interface and streams. The bridge is the one shipped in the
-  // tinkerglass Screen Cast mod.
+  // This panel claims only the video interface through WebUSB. The control
+  // interfaces (tinkerglass control 0 / 1) are claimed by macOS's kernel USB
+  // driver and Chromium's WebUSB cannot detach them, so we cannot send the
+  // Launch request from the browser. Instead Start first asks eyepiece-pc's
+  // Rust side (/api/launch-mod) to launch the Screen Cast bridge on the
+  // goggles -- its nusb-backed ControlLink detaches the kernel claim and uses
+  // control 1 the same way the pcdisplay launcher does. Once the bridge is
+  // ready it holds the video interface; this panel then claims video from
+  // WebUSB (which is kernel-free) and streams.
   //
   // Wire format: BGRA or MJPEG records (see mods/screencast/bridge/bridge.h).
   // MJPEG at scale=1 (1920x1080) q=75 sustains ~35 fps on hardware (3-encoder
@@ -16,7 +19,7 @@
   // bandwidth-capped on USB 2.0 and only useful for slower scales. Hardware
   // JPEG (Verisilicon ienc on /dev/ienc0) is the path to a stable 1080p60.
   import { onDestroy } from "svelte";
-  import { launchOnGoggles } from "../screencast-launch";
+  import { launchGogglesMod } from "../rpc";
 
   // DJI goggles USB vendor id; the tinkerglass video interface uses protocol 3.
   const DJI_VID = 0x2ca3;
@@ -174,7 +177,19 @@
     note = ""; starting = true;
     try {
       if (!navigator.usb) throw new Error("this browser has no WebUSB (needs Chromium-based).");
-      // Prefer an already-granted device; otherwise ask for permission.
+
+      // Ask eyepiece-pc's Rust side to launch the Screen Cast bridge on the
+      // goggles through its shared tinkerglass control link. The Launch
+      // answer returns once the bridge wrote its `ready` file and is
+      // serving the video interface.
+      note = "launching Screen Cast on the goggles…";
+      const args = [`--scale=${scale}`, `--fps=${fps}`, `--pixfmt=${pixfmt}`];
+      if (pixfmt === "mjpeg") args.push(`--quality=${quality}`);
+      await launchGogglesMod("screencast", args);
+      note = "Screen Cast is running on the goggles; claiming the video interface…";
+
+      // Prefer an already-granted device; otherwise ask for permission. The
+      // video interface is kernel-free, so WebUSB can claim it.
       const granted = await navigator.usb.getDevices();
       dev = granted.find((d) => d.vendorId === DJI_VID) ?? null;
       if (!dev) dev = await navigator.usb.requestDevice({ filters: [{ vendorId: DJI_VID }] });
@@ -182,19 +197,9 @@
       if (!dev.opened) await dev.open();
       if (!dev.configuration) await dev.selectConfiguration(1);
 
-      // Ask tinkerglass to launch the Screen Cast bridge on the goggles.
-      // The bridge will take over the video interface and write its `ready`
-      // file; the Launch answer returns once that happens.
-      note = "launching Screen Cast on the goggles…";
-      const args = [`--scale=${scale}`, `--fps=${fps}`, `--pixfmt=${pixfmt}`];
-      if (pixfmt === "mjpeg") args.push(`--quality=${quality}`);
-      const launched = await launchOnGoggles(dev, "screencast", args, { readyTimeoutMs: 10_000 });
-      note = launched.alreadyRunning
-        ? `took over the running Screen Cast bridge (tinkerglass ${launched.version})`
-        : `started Screen Cast on the goggles (tinkerglass ${launched.version})`;
-
       ({ iface, epIn, epOut } = pickVideoInterface(dev));
       await dev.claimInterface(iface);
+      note = "";
 
       const hello = new Uint8Array(8);
       putBe32(hello, 0, 2);   // protocol version (v2 = MJPEG)

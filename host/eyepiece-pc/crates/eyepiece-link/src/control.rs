@@ -290,7 +290,16 @@ pub const CLIENT: &str = concat!("eyepiece-pc ", env!("CARGO_PKG_VERSION"));
 /// until it serves the video interface: on the shared link when one is open, else on a link of
 /// its own that is released again afterwards.
 pub fn launch_bridge(serial: Option<&str>, args: &[String], log: &dyn Fn(String)) -> Result<u32, String> {
-    let launch = pb::Launch { entry: BRIDGE_ENTRY.into(), args: args.to_vec(), replace: true, ready_timeout_ms: 10_000 };
+    launch_entry(serial, BRIDGE_ENTRY, args, log)
+}
+
+/// Launch an arbitrary mod's entry (menu entry id, or mod id for its first app entry) through
+/// the shared control link. Shaped like `launch_bridge` but the entry is parametric, so callers
+/// that aren't the PC Display launcher (e.g. the Screen Cast receive panel kicking off the
+/// `screencast` mod on the goggles) can reuse the same path. Writes to the goggles only — the
+/// server is tinkerglass' core.link.
+pub fn launch_entry(serial: Option<&str>, entry: &str, args: &[String], log: &dyn Fn(String)) -> Result<u32, String> {
+    let launch = pb::Launch { entry: entry.into(), args: args.to_vec(), replace: true, ready_timeout_ms: 10_000 };
     let t0 = Instant::now();
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     let (result, version) = if let Some(link) = shared.as_mut() {
@@ -303,7 +312,8 @@ pub fn launch_bridge(serial: Option<&str>, args: &[String], log: &dyn Fn(String)
     match result {
         Ok(l) => {
             log(format!(
-                "bridge started on the goggles through the control link (pid {}, {} ms, tinkerglass {})",
+                "launched '{}' on the goggles through the control link (pid {}, {} ms, tinkerglass {})",
+                entry,
                 l.pid,
                 t0.elapsed().as_millis(),
                 version
@@ -311,14 +321,14 @@ pub fn launch_bridge(serial: Option<&str>, args: &[String], log: &dyn Fn(String)
             Ok(l.pid)
         }
         Err(e) => Err(match e.code {
-            pb::Code::NotInstalled => "PC Display is not installed on the goggles: install tinkerglass with \
-                                       its PC Display mod, then connect again"
-                .into(),
+            pb::Code::NotInstalled => format!(
+                "'{entry}' is not installed on the goggles: install tinkerglass with that mod, then connect again"
+            ),
             pb::Code::NoUi => "no tinkerglass session on the goggles: the goggles' menu did not take the \
                                start request (start the mods, then connect again)"
                 .into(),
             _ => format!(
-                "the bridge did not start: {} (its log: `tg logs --bridge` in tinkerglass)",
+                "the goggles could not start '{entry}': {} (its log: `tg logs --mod={entry}` in tinkerglass)",
                 e.message
             ),
         }),

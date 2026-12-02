@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderMap, Request as HttpRequest, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response as HttpResponse},
-    routing::get,
+    routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -132,10 +132,12 @@ fn allowed_header(headers: &HeaderMap, name: header::HeaderName, values: &HashSe
 
 async fn protect(State(app): State<App>, request: HttpRequest<Body>, next: Next) -> HttpResponse {
     let host_ok = allowed_header(request.headers(), header::HOST, &app.hosts);
+    let path = request.uri().path();
     let method_ok = matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
-    ) || (request.method() == axum::http::Method::OPTIONS && request.uri().path() == "/api/hello");
+    ) || (request.method() == axum::http::Method::OPTIONS && path == "/api/hello")
+        || (request.method() == axum::http::Method::POST && path == "/api/launch-mod");
     if !host_ok {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
@@ -234,6 +236,42 @@ async fn quit(State(app): State<App>, headers: HeaderMap) -> HttpResponse {
     }
     app.shutdown.notify_one();
     ([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({ "quitting": true }))).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct LaunchModBody {
+    entry: String,
+    #[serde(default)]
+    args: Vec<String>,
+}
+
+/// Launch a mod on the goggles through tinkerglass's shared control link (control 1, held by
+/// eyepiece-pc). The Receive panel uses this for the `screencast` mod: Chromium WebUSB can't talk
+/// to the control interfaces on macOS (the kernel claims them), but the Rust-side nusb-backed
+/// ControlLink can. `entry` is a mod id or menu entry id; `args` are command-line arguments passed
+/// after the entry's own. Needs the session token like the other same-origin endpoints.
+async fn launch_mod(State(app): State<App>, headers: HeaderMap, Json(body): Json<LaunchModBody>) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    if body.entry.is_empty() || body.entry.len() > 64 || !body.entry.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-') {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid entry" }))).into_response();
+    }
+    if body.args.len() > 12 || body.args.iter().any(|a| a.len() > 256 || a.contains(char::is_whitespace)) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid args" }))).into_response();
+    }
+    let entry = body.entry.clone();
+    let args = body.args.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        eyepiece_link::control::launch_entry(None, &entry, &args, &|m| eprintln!("[eyepiece-pc] {m}"))
+    })
+    .await;
+    let body = match result {
+        Ok(Ok(pid)) => (StatusCode::OK, Json(serde_json::json!({ "pid": pid }))),
+        Ok(Err(e)) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "error": e }))),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "launch task failed" }))),
+    };
+    ([(header::CACHE_CONTROL, "no-store")], body).into_response()
 }
 
 /// The web UI's "Browse" for the video file: the page and eyepiece-pc run on the same computer
@@ -680,6 +718,7 @@ pub(super) fn run(startup: Startup, options: WebOptions) -> Result<(), WebError>
         .route("/api/rpc", get(upgrade))
         .route("/api/hello", get(hello).options(hello))
         .route("/api/pick-file", get(pick_file))
+        .route("/api/launch-mod", post(launch_mod))
         .route("/api/quit", get(quit))
         .fallback_service(ServeDir::new(site))
         .layer(middleware::from_fn_with_state(app.clone(), protect))

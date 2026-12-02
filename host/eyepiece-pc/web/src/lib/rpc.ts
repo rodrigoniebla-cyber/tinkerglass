@@ -57,6 +57,27 @@ export async function pickVideoFile(fetcher: typeof fetch = fetch): Promise<stri
   return body.path ?? null;
 }
 
+/**
+ * Ask eyepiece-pc to launch a mod on the goggles through its shared tinkerglass control link.
+ * The Receive panel uses this for the `screencast` mod — Chromium WebUSB cannot talk to the
+ * tinkerglass control interfaces on macOS (the kernel claims them), but the Rust side's
+ * nusb-backed ControlLink can. Resolves with the pid on the goggles.
+ */
+export async function launchGogglesMod(entry: string, args: string[], fetcher: typeof fetch = fetch): Promise<number> {
+  const session = await fetcher("/api/session", { cache: "no-store" });
+  if (!session.ok) throw new Error(`Backend session request failed (${session.status})`);
+  const { token } = (await session.json()) as { token: string };
+  const response = await fetcher("/api/launch-mod", {
+    method: "POST",
+    cache: "no-store",
+    headers: { "x-eyepiece-token": token, "content-type": "application/json" },
+    body: JSON.stringify({ entry, args }),
+  });
+  const body = (await response.json().catch(() => ({}))) as { pid?: number; error?: string };
+  if (!response.ok || body.error) throw new Error(body.error ?? `launching ${entry} failed (${response.status})`);
+  return body.pid ?? 0;
+}
+
 /** Asks eyepiece-pc to quit: the stream stops and the web UI server exits. */
 export async function quitApp(fetcher: typeof fetch = fetch): Promise<void> {
   const session = await fetcher("/api/session", { cache: "no-store" });
