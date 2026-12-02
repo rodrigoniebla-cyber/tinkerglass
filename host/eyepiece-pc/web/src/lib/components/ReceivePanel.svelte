@@ -9,9 +9,11 @@
   // launches it from the goggles' More → Screen Cast (eyepiece-pc has no
   // launcher for it yet; a Rust-side auto-launch is the obvious next step).
   //
-  // The pipe is BGRA records (see mods/screencast/bridge/bridge.h). BGRA over
-  // USB 2.0 caps out around 480x270@30 or 960x540@15; hardware H.264 on the
-  // goggles (tinkerglass v0.2) is the real path to 1080p/60.
+  // Wire format: BGRA or MJPEG records (see mods/screencast/bridge/bridge.h).
+  // MJPEG at scale=1 (1920x1080) q=75 holds ~35 fps on hardware; BGRA at
+  // scale=1 is bandwidth-capped on USB 2.0 and only useful for slower
+  // scales. Hardware H.264 on the goggles is still the path to a stable
+  // 1080p60.
   import { onDestroy } from "svelte";
 
   // DJI goggles USB vendor id; the tinkerglass video interface uses protocol 3.
