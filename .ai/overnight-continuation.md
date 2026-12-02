@@ -45,34 +45,104 @@ Scale=2 is actually SLOWER than scale=1: `downscale_row` in device/core/display/
 
 ### Option A — Hardware JPEG encoder (highest potential, 2-4 h)
 
-**What it buys:** 5-10 ms per 1080p frame instead of 25 ms effective. Lifts ceiling to 100+ fps. Enables the 60 fps goal.
+**Feasibility CONFIRMED this session.** The probe in `mods/screencast/bridge/hwenc.c` runs successfully from the real `dji_services` SELinux domain under enforcing:
 
-**Libraries + device node:**
-- `/system/lib64/libduml_vcodec.so` exports (confirmed with nm -D on the 332 KB pulled copy):
+```
+hwenc: probe starting
+hwenc: ienc attach=0x... detach=0x...; ion attach=0x... detach=0x...
+hwenc: duss_hal_initialize ok
+hwenc: device_open /dev/ienc0 succeeded (h=0x...); closing
+```
+
+No SELinux denials against the mod for `libduml`, `ienc`, `ion`, or `vc_encoder`. Trigger it any time with:
+```sh
+./tg dev open screencast --args="--hwenc-probe"
+adb shell 'cat /data/vendor/tinkerglass/run/screencast/bridge.log'
+```
+
+**What it buys:** ~5 ms per 1080p frame instead of ~25 ms effective. Lifts ceiling to 100+ fps. Enables the 60 fps goal.
+
+**Libraries + device node (all confirmed on the running goggles):**
+- `/system/lib64/libduml_vcodec.so` — exports:
   - `duss_hal_attach_verislcon_ienc` / `duss_hal_detach_verislcon_ienc`
   - `duss_hal_ienc_encfrm`     — encode one frame
   - `duss_hal_ienc_encrstfrm`  — reset-and-encode
-- `/system/lib64/libduml_hal.so` — the common HAL (`hal.initialize`, `hal.mem_alloc`, `hal.mem_map`, etc.) — same shape mods/pcdisplay/bridge/hwdec.c loads.
-- `/dev/ienc0` is the image-encoder device node, `/dev/ion` for buffers (strings in test_ienc_e2).
+- `/system/lib64/libduml_hal.so` — `duss_hal_initialize`, `duss_hal_device_open/start/stop/close`, `duss_hal_mem_alloc/map/free/sync/get_phys_addr/get_size`, `duss_hal_attach_ion_mem`. Same HAL mods/pcdisplay/bridge/hwdec.c already uses for VC8000D.
+- `/dev/ienc0` string resolves inside the HAL (no filesystem node).
+- `/dev/ion` is a real crw-rw-rw- node (world-readable).
 
-**Reference binary:** `/system/bin/test_ienc_e2` (68 KB, aarch64 ELF). Pull with:
+**Reference binary:** `/system/bin/test_ienc_e2` (68 KB, aarch64 ELF, stripped). Pull with:
 ```sh
 ./tg dev shell --permissive 'cp /system/bin/test_ienc_e2 /data/vendor/tinkerglass/log/test_ienc.bin; chmod 666 /data/vendor/tinkerglass/log/test_ienc.bin'
 adb pull /data/vendor/tinkerglass/log/test_ienc.bin /tmp/goggles-libs/test_ienc_e2
+NDK=/Users/rodrigoniebla/homebrew/share/android-ndk
+$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-objdump -d --no-show-raw-insn /tmp/goggles-libs/test_ienc_e2 > /tmp/ienc.dis
 ```
-Strings found so far: `/dev/ienc0`, `ienc_priv_init`, `ienc_priv_start`, `ienc_priv_stop`, `WaitJpegEnc`, `ienc_fps_ctrl_thread`, `Source YUV size: %ld, Jpeg size: %ld, Compress ratio: %f`.
+Source tree inside the binary: `hardware/dji/common/codec/hal/testing/test_ienc/vsi_main.c`.
 
-**Input format gotcha:** the hw JPEG encoder takes **YUV (NV12)** input, not BGRA. Our shm capture is BGRA. Two options:
-  1. Add a NEON BGRA→NV12 converter in the encode thread (~5 ms at 1080p — still cheap).
-  2. Use `/system/lib64/libduml_f2d.so` (DJI's "format to data"? format converter) — unknown API, worth a quick look.
+**Reversed call pattern (reading /tmp/ienc.dis around 0x1d6c..0x2e04):**
 
-**Reversing plan** (so you don't just stare at a 68 KB ELF):
-1. Disassemble test_ienc_e2's `main`. It will call `duss_hal_attach_verislcon_ienc` and populate a config struct. The config's byte offsets mirror what mods/pcdisplay/bridge/hwdec.c already found for VDEC — W/H at 0x30-0x38, PTS at 0x1c0/0x30, etc. Many will be re-usable.
-2. Write `mods/screencast/bridge/hwenc.c` modelled on `mods/pcdisplay/bridge/hwdec.c`. Load libraries with dlopen (AGENTS.md: no new DT_NEEDED beyond libc/libdl/libm/liblog).
-3. Add `--pixfmt=mjpeg-hw` option to the bridge; keep software MJPEG as fallback when hw attach fails (so this change is safe to ship).
-4. First milestone: encode ONE frame successfully, log its compressed size, dump to a file to verify it decodes in a JPEG viewer. Only then wire it into the pipeline.
+```
+1. duss_hal_initialize(devs_table)
+     x0 = &{{"/dev/ienc0", attach_verislcon_ienc, detach_verislcon_ienc, 0},
+           {"/dev/ion0",  attach_ion_mem,         detach_ion_mem,         0},
+           {0,0,0,0}, {0,0,0,0}}
 
-**Cleanroom rule:** AGENTS.md says nothing from a firmware dump in the repo. Function names and ABI signatures are interop (legal); struct bodies and reversed offsets go into our own typedefs and a "where this came from" comment that names only public documentation + the `test_ienc_e2` string literals. No DJI source.
+2. duss_hal_device_open("/dev/ienc0", NULL /* cfg */, &handle)
+     cfg can be NULL (!) — the probe confirmed this works. Config comes later.
+
+3. Per-encode (test_ienc_e2 recomputes these every frame — the HAL treats JPEG as
+    a batch operation, not a streaming session):
+
+      struct restart_cfg {       // state_base + 0x508, fills just before start
+          void     *input_luma;  // +0x00  (loaded from state+0x48)
+          uint32_t  width;       // +0x08  (loaded from state+0x50)
+          uint32_t  stride;      // +0x0c  (loaded from state+0x5c)
+          uint32_t  height;      // +0x10  (loaded from state+0x38)
+          uint32_t  zero;        // +0x14  str wzr
+          uint32_t  quality;     // +0x18  (loaded from state+0x568; 0=high, 1=med, 2=low)
+      } /* 24 bytes */;
+      duss_hal_device_start(handle, &restart_cfg)
+
+   Then:
+      duss_hal_ienc_encfrm(handle, &frame_desc)
+         // frame_desc is at state_base + 0x530, size ~0x100 bytes.
+         // Same shape as pcdisplay/bridge/hwdec.c's FRM_DESC (0x330 bytes there
+         // for VDEC's output pictures); for ienc it likely holds:
+         //   +0x00..0x20  bookkeeping
+         //   +0x20        duss_hal_mem handle for the Y plane (STRM_MEM pattern)
+         //   +0x28        pixfmt (NV12=2, IYUV=?, YUV422SP=?)  — from fields `input_format`
+         //   +0x30        width
+         //   +0x38        height
+         //   +0x40        luma stride
+         //   +0x50, +0x6c the FRM_VALID_A/B pair hwdec uses: both 0 means empty
+         //   output stream buffer handle probably at another descriptor offset
+         // Dump /tmp/ienc.dis around 0x27a0..0x28c8 (the mem_alloc/map region) for
+         // the exact offsets that get stored.
+
+4. duss_hal_mem_sync(output_stream_buf, dir)  // read-back after encode
+5. duss_hal_mem_free, duss_hal_device_close
+```
+
+**Buffer allocation**: two mem_alloc + mem_get_phys_addr + mem_map + mem_get_size sequences at 0x2240/0x24e4. First is the input YUV (test strings call the fields `busLuma`, `busCb`, `busCr`, `luma_buf_size`, `chroma_buf_size` — so three allocations for IYUV planes, or two for NV12 Y+interleaved UV). Second is the output stream buffer (`STREAM BUF ALLOC, size, bus_addr, virt_addr`).
+
+**Parameters the reference exposes (`-w`, `-h`, `-e`, `-r`, `-f`, `-q` from test_ienc_e2 strings):**
+- `width:%d height:%d` — source size
+- `encode_width:%d encode_height:%d` — optional output size (the hw can rescale)
+- `input_format:%d` — NV12 (default), IYUV, YUV422SP; **"Pixel format not supported (%d)"** on others
+- `quality:%d` — 0=high, 1=medium, 2=low **(three steps only, not 1-100)**
+
+**Input format gotcha:** our shm capture is BGRA, encoder wants YUV. Two paths:
+  1. NEON BGRA→NV12 converter in enc_thread (~5 ms at 1080p — cheap). Reference implementation: look at Android's hwc (`frameworks/native/opengl/libagl/convert.cpp` style), or write with `vrshrq_n_u16` for the chroma down-sample.
+  2. **Try `/system/lib64/libduml_f2d.so` first** — "f2d" likely means "frame to data" / format conversion. Pull it (same procedure as libduml_vcodec.so above) and `nm -D` for exports. If it has a `duss_f2d_convert` or similar, the HAL does the conversion for us on hardware.
+
+**Implementation plan (do in this order; commit each milestone):**
+
+1. **Extend hwenc.c** with `hwenc_init(w, h, quality)` and `hwenc_encode_nv12(const uint8_t *y, const uint8_t *uv, ...)` entry points. Allocate ion buffers once (persist across frames). Call `device_start` + `encfrm` each frame as the reversed pattern shows. Dump output size and the first 4 bytes (`ff d8 ff e0` = JFIF) to confirm it's a real JPEG. Save one frame to `/data/vendor/tinkerglass/log/hw_frame.jpg`, pull it, open it locally.
+2. Only after milestone 1: wire a `--pixfmt=mjpeg-hw` flag that calls a new `enc_thread_hw` variant in the pipeline. Keep sw MJPEG as the default and as the auto-fallback when hw init fails (so the change is safe to ship).
+3. BGRA→NV12: start with libduml_f2d.so if it exists; otherwise a NEON scalar converter.
+
+**Cleanroom rule:** AGENTS.md says nothing from a firmware dump in the repo. Function names and ABI signatures are interop (legal, we can use them freely); struct field OFFSETS go into our own typedefs with a comment like "offsets from /system/bin/test_ienc_e2 string literals + PLT call shape at 0x1d6c-0x2e04" — never DJI source. The pulled libraries and test binary live under `/tmp/goggles-libs/` and are **not** committed.
 
 ### Option B — Video plane capture ("black video") (big, needs cross-process work)
 
@@ -130,9 +200,11 @@ End-to-end per frame at 1080p MJPEG q=75, 3-encoder pipeline:
 
 To cross 60 fps we need a stage under 16.6 ms. Encoder is the lever. Hardware JPEG at ~5 ms gets us there.
 
-## Commits from this session (round 2)
+## Commits from this session (round 3)
 
 ```
+eb64788 screencast: hardware JPEG encoder probe (path confirmed)
+2e36b31 ai: overnight brief round 3 (pipeline win + hw-encoder breadcrumbs)
 a0ddf64 receivepanel: update stale throughput comment after shm/pipeline wins
 92aee6c core.display: per-plane frame counts for diagnostics
 d051267 screencast: JDCT_IFAST shaves a few ms per encoded frame
