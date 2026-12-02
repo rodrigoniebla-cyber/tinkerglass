@@ -1,0 +1,217 @@
+// `tg screencast` — connect to the goggles over USB, launch the Screen Cast
+// bridge, and stream its BGRA frames to stdout (for `ffplay`) or to a file.
+// The device-side bridge is mods/screencast/bridge; the wire format lives in
+// mods/screencast/bridge/bridge.h.
+//
+// This file keeps the protocol self-contained. The Mac / PC gets the frames
+// via WebUSB (the `usb` package), same transport pcdisplay uses in reverse.
+import { spawn, type ChildProcess } from "node:child_process";
+import { createWriteStream, type WriteStream } from "node:fs";
+import { Writable } from "node:stream";
+import { device } from "../../core/src/contract.ts";
+import { sleep } from "../../core/src/device.ts";
+import { launchApp } from "../../core/src/apps.ts";
+import { openInterface, type UsbInterface } from "../../core/src/link.ts";
+import { connectDevice } from "./adb.ts";
+
+const VIDEO_PROTOCOL = device.usb.protocols.video;       // 3
+const MAX_RECORD = 16 << 20;                             // match SCREENCAST_MAX_RECORD
+const DEFAULT_SCALE = 2;
+const DEFAULT_FPS = 15;
+
+export interface ScreencastOpts {
+  scale?: 1 | 2 | 4;
+  fps?: number;
+  /** Where frames go. Default: ffplay window (interactive) or stdout (piped). */
+  sink?: "ffplay" | "stdout" | "file";
+  file?: string;
+  /** adb serial, if more than one device is attached. */
+  serial?: string;
+  /** stderr log line per update. */
+  log: (s: string) => void;
+}
+
+interface UsbModule {
+  WebUSB: new (o: { allowAllDevices: boolean }) => USB;
+}
+
+function be32(bytes: Uint8Array, off: number): number {
+  return ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0;
+}
+function putBe32(dst: Uint8Array, off: number, v: number): void {
+  dst[off] = (v >>> 24) & 0xff; dst[off + 1] = (v >>> 16) & 0xff;
+  dst[off + 2] = (v >>> 8) & 0xff; dst[off + 3] = v & 0xff;
+}
+
+async function pickDevice(): Promise<USBDevice> {
+  let usbMod: UsbModule;
+  try { usbMod = (await import("usb")) as unknown as UsbModule; }
+  catch { throw new Error("the 'usb' package is not installed (pnpm install; it needs libusb on Linux)"); }
+  const usb = new usbMod.WebUSB({ allowAllDevices: true });
+  const devs = await usb.getDevices();
+  const dev = devs.find((x) => x.vendorId === device.usb.vid);
+  if (!dev) throw new Error("no DJI device on USB; put the goggles in the tinkerglass USB mode (start a session)");
+  return dev;
+}
+
+/** Pump: pulls records from the pipe. Returns on EOF or Quit. */
+async function readLoop(pipe: UsbInterface, onInfo: (w: number, h: number, fps: number, pixfmt: number) => void,
+                        onFrame: (buf: Uint8Array) => void, log: (s: string) => void): Promise<void> {
+  let carry = new Uint8Array(0);
+  while (true) {
+    let chunk: Uint8Array;
+    try { chunk = await pipe.recv(); }
+    catch (e) { log(`usb read ended: ${(e as Error).message}`); return; }
+    if (!chunk.length) continue;
+
+    // Merge carry + chunk; cheap grow-as-we-go.
+    const merged = new Uint8Array(carry.length + chunk.length);
+    merged.set(carry, 0); merged.set(chunk, carry.length);
+    carry = merged;
+
+    for (;;) {
+      if (carry.length < 4) break;
+      const n = be32(carry, 0);
+      if (n < 4 || n > MAX_RECORD) throw new Error(`bogus record length ${n}`);
+      if (carry.length < 4 + n) break;
+      const body = carry.subarray(4, 4 + n);
+      const tag = String.fromCharCode(body[0], body[1], body[2], body[3]);
+      const payload = body.subarray(4);
+      switch (tag) {
+        case "INFO": {
+          if (payload.length < 24) throw new Error("INFO too short");
+          const w = be32(payload, 0), h = be32(payload, 4);
+          const fpsNum = be32(payload, 8), fpsDen = be32(payload, 12) || 1;
+          const pixfmt = be32(payload, 16);
+          onInfo(w, h, Math.round(fpsNum / fpsDen), pixfmt);
+          break;
+        }
+        case "FRAM": {
+          if (payload.length < 12) throw new Error("FRAM too short");
+          onFrame(payload.subarray(12));
+          break;
+        }
+        case "PONG": break;                    // reserved for latency measurement
+        case "DONE": {
+          const reason = new TextDecoder().decode(payload);
+          log(`bridge DONE: ${reason}`);
+          return;
+        }
+        default:
+          log(`unknown record ${tag}; skipping`);
+      }
+      carry = carry.subarray(4 + n);
+    }
+  }
+}
+
+async function sendRecord(pipe: UsbInterface, tag: string, body: Uint8Array): Promise<void> {
+  const payload = 4 + body.length;
+  const buf = new Uint8Array(4 + payload);
+  putBe32(buf, 0, payload);
+  buf[4] = tag.charCodeAt(0); buf[5] = tag.charCodeAt(1); buf[6] = tag.charCodeAt(2); buf[7] = tag.charCodeAt(3);
+  buf.set(body, 8);
+  await pipe.send(buf);
+}
+
+/** Pick the frame destination. ffplay is spawned once we know W/H. */
+function makeSink(opts: ScreencastOpts, w: number, h: number, fps: number): { stream: Writable; cleanup: () => void } {
+  const sink = opts.sink ?? (process.stdout.isTTY ? "ffplay" : "stdout");
+  if (sink === "stdout") {
+    opts.log(`writing raw BGRA to stdout — decode with: ffplay -f rawvideo -pixel_format bgra -video_size ${w}x${h} -framerate ${fps} -`);
+    return { stream: process.stdout, cleanup: () => {} };
+  }
+  if (sink === "file") {
+    if (!opts.file) throw new Error("--out needs a file path");
+    const ws = createWriteStream(opts.file);
+    opts.log(`writing raw BGRA to ${opts.file} (${w}x${h}@${fps}, pixfmt BGRA)`);
+    return { stream: ws, cleanup: () => ws.end() };
+  }
+  // ffplay
+  const args = [
+    "-loglevel", "warning",
+    "-f", "rawvideo",
+    "-pixel_format", "bgra",
+    "-video_size", `${w}x${h}`,
+    "-framerate", String(fps),
+    "-i", "-",
+    "-window_title", `tinkerglass screencast ${w}x${h}@${fps}`,
+  ];
+  let child: ChildProcess;
+  try { child = spawn("ffplay", args, { stdio: ["pipe", "inherit", "inherit"] }); }
+  catch (e) { throw new Error(`ffplay not found: ${(e as Error).message}. Install ffmpeg or run: tg screencast --out frames.raw`); }
+  child.on("error", (e) => opts.log(`ffplay: ${(e as Error).message} (install ffmpeg, or run with --out)`));
+  child.on("exit", (code) => opts.log(`ffplay exited (${code})`));
+  return { stream: child.stdin as WriteStream, cleanup: () => { try { child.kill("SIGTERM"); } catch { /* */ } } };
+}
+
+/** Run the screencast session until the device bridge ends or the user Ctrl-C's. */
+export async function screencast(opts: ScreencastOpts): Promise<void> {
+  // Launch over ADB — same pattern as `tg dev open`. tinkerglass USB mode leaves
+  // ADB up on interface 8 (docs/architecture.md), so this works alongside WebUSB
+  // on the video interface.
+  opts.log("launching screencast_bridge on the goggles...");
+  const adbDev = await connectDevice(opts.serial);
+  const args: string[] = [];
+  if (opts.scale) args.push(`--scale=${opts.scale}`);
+  if (opts.fps) args.push(`--fps=${opts.fps}`);
+  await launchApp(adbDev, "screencast", args).catch((e) => {
+    throw new Error(`could not launch screencast on the goggles (is a session running?): ${(e as Error).message}`);
+  });
+
+  // Give the bridge a beat to open the video endpoints before we grab them.
+  await sleep(300);
+
+  const dev = await pickDevice();
+  if (!dev.opened) await dev.open();
+
+  // Open the video interface (same one pcdisplay uses, but the direction is reversed).
+  let pipe: UsbInterface;
+  try { pipe = await openInterface(dev, VIDEO_PROTOCOL, "video interface"); }
+  catch (e) { throw new Error(`cannot claim the video interface: ${(e as Error).message}`); }
+
+  // Say hello; the bridge replies with INFO, then starts sending FRAM records.
+  const hello = new Uint8Array(8);
+  putBe32(hello, 0, 1);             // version
+  putBe32(hello, 4, 1);             // want_pixfmt: 1 = BGRA
+  await sendRecord(pipe, "HELO", hello);
+
+  interface Sink { stream: Writable; cleanup: () => void }
+  let sink: Sink | null = null;
+  const setSink = (s: Sink) => { sink = s; };
+  let frameBytes = 0;
+  let frames = 0;
+  let lastReport = Date.now();
+
+  const stop = async () => {
+    try { await sendRecord(pipe, "QUIT", new Uint8Array(0)); } catch { /* */ }
+    try { await pipe.close(); } catch { /* */ }
+    sink?.cleanup();
+  };
+  process.on("SIGINT", () => { opts.log("stopping..."); stop().finally(() => process.exit(0)); });
+  process.on("SIGTERM", () => { stop().finally(() => process.exit(0)); });
+
+  await readLoop(pipe,
+    (w, h, fps) => {
+      opts.log(`bridge INFO: ${w}x${h}@${fps} BGRA`);
+      setSink(makeSink(opts, w, h, fps));
+    },
+    (bytes) => {
+      if (!sink) return;
+      sink.stream.write(bytes);
+      frames++;
+      frameBytes += bytes.length;
+      const now = Date.now();
+      if (now - lastReport > 2000) {
+        const mb = (frameBytes / 1e6).toFixed(1);
+        const r = (frames * 1000 / (now - lastReport)).toFixed(1);
+        opts.log(`cast: ${frames} frames, ${mb} MB in last window (${r} fps)`);
+        frames = 0; frameBytes = 0; lastReport = now;
+      }
+    },
+    opts.log,
+  );
+
+  (sink as Sink | null)?.cleanup();
+  await pipe.close().catch(() => {});
+}
