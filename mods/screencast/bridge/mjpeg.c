@@ -80,6 +80,10 @@ int mjpeg_encode_bgra(const uint8_t *bgra, int w, int h,
     cinfo.input_components = 4;
     cinfo.in_color_space   = JCS_EXT_BGRA;
     jpeg_set_defaults(&cinfo);
+    /* IFAST DCT: ~30% faster than ISLOW on NEON, visually identical at q>=50
+     * (ISLOW is required only for very-low-quality JPEG). JDCT_FLOAT is a
+     * trap on ARM — it drops out of NEON. */
+    cinfo.dct_method = JDCT_IFAST;
     jpeg_set_quality(&cinfo, g_quality, TRUE);
     jpeg_start_compress(&cinfo, TRUE);
 
