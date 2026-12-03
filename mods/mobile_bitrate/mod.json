@@ -1,0 +1,35 @@
+{
+  "schema": 2,
+  "id": "mobile_bitrate",
+  "name": "Mobile Bitrate",
+  "version": "0.1.0",
+  "summary": "Adjust the live-view encoder bitrate while the goggles run.",
+  "description": "A runtime slider for the drone-to-goggles live-view encoder bitrate. v0.1 is a scaffold: it reads the chosen bitrate from config and exposes it in the menu, but the DUML command that changes the encoder bitrate still needs to be found. See RESEARCH.md.",
+  "authors": ["tinkerglass community"],
+  "license": "AGPL-3.0-or-later",
+  "firmware": ["01.00.1600"],
+  "requires": ["core.menu"],
+  "default": false,
+  "experimental": true,
+  "capabilities": [
+    "sends a DUML control message to the drone's video encoder service"
+  ],
+  "build": {
+    "preload": {
+      "src": ["mobile_bitrate.c"],
+      "cflags": ["-U_FORTIFY_SOURCE"]
+    }
+  },
+  "config": {
+    "bitrate_mbps": {
+      "type": "int",
+      "label": "Live-view bitrate",
+      "default": 20,
+      "min": 5,
+      "max": 80,
+      "step": 5,
+      "unit": "Mb/s",
+      "live": true
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "schema": 2,
+  "id": "font_engine",
+  "name": "Font Engine",
+  "version": "0.1.0",
+  "summary": "Swap the on-screen-display glyph set for a user-chosen one.",
+  "description": "Replaces the glyph atlas the goggles' UI draws from, so numbers, labels and HUD text can use a different style. v0.1 is a scaffold: it exposes the setting and reads candidate fonts from /data/vendor/tinkerglass/data/font_engine/, but the glyph-atlas interposition path still needs to be wired. See RESEARCH.md.",
+  "authors": ["tinkerglass community"],
+  "license": "AGPL-3.0-or-later",
+  "firmware": ["01.00.1600"],
+  "requires": ["core.menu"],
+  "default": false,
+  "experimental": true,
+  "capabilities": [
+    "reads candidate glyph atlases from the mod's data slot",
+    "intercepts the goggles' bitmap-font lookup at render time"
+  ],
+  "build": {
+    "preload": {
+      "src": ["font_engine.c"],
+      "cflags": ["-U_FORTIFY_SOURCE"]
+    }
+  },
+  "config": {
+    "font": {
+      "type": "enum",
+      "label": "Font",
+      "default": "stock",
+      "options": ["stock", "mono", "sans", "classic"]
+    }
+  },
+  "data": {
+    "fonts_zip": {
+      "label": "Fonts bundle",
+      "accept": "application/zip",
+      "file": "fonts.zip",
+      "max_kb": 2048,
+      "help": "A .zip of named glyph atlases (one per option above) — stored under the mod's data slot."
+    }
+  }
+}
