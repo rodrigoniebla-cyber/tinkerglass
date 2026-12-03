@@ -483,7 +483,7 @@ register("doctor", {
 
 register("screencast", {
   summary: "USB video: receive the goggles' screen here (BGRA or MJPEG; MJPEG fits 1080p30)",
-  usage: "tg screencast [--scale=1|2|4] [--fps=N] [--pixfmt=mjpeg|bgra] [--quality=N] [--out=file.raw|.mjpeg|--stdout] [--serial=S] [--send]",
+  usage: "tg screencast [--scale=1|2|4] [--fps=N] [--pixfmt=mjpeg|bgra] [--quality=N] [--out=file.raw|.mjpeg|--stdout|--tcp[=PORT]] [--serial=S] [--send]",
   run: async (a, out) => {
     if (a.flags.has("send")) {
       out(
@@ -505,8 +505,13 @@ register("screencast", {
     if (qualityArg !== undefined && (qualityArg < 1 || qualityArg > 100))
       throw new Error("--quality must be 1..100");
     const outFile = flagStr(a, "out");
-    const sink: "ffplay" | "stdout" | "file" =
-      outFile ? "file" : a.flags.has("stdout") ? "stdout" : "ffplay";
+    const tcpFlag = a.flags.get("tcp");
+    const tcp = tcpFlag !== undefined;
+    const port = typeof tcpFlag === "string" ? Number(tcpFlag) : undefined;
+    if (port !== undefined && (!Number.isFinite(port) || port < 1 || port > 65535))
+      throw new Error("--tcp port must be 1..65535");
+    const sink: "ffplay" | "stdout" | "file" | "tcp" =
+      tcp ? "tcp" : outFile ? "file" : a.flags.has("stdout") ? "stdout" : "ffplay";
     await screencast({
       scale: scale as 1 | 2 | 4 | undefined,
       fps,
@@ -514,6 +519,7 @@ register("screencast", {
       quality: qualityArg,
       sink,
       file: outFile,
+      port,
       serial: serial(a),
       log: progress(a, out),
     });

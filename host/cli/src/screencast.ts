@@ -7,6 +7,7 @@
 // via WebUSB (the `usb` package), same transport pcdisplay uses in reverse.
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, type WriteStream } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
 import { Writable } from "node:stream";
 import { device } from "../../core/src/contract.ts";
 import { sleep } from "../../core/src/device.ts";
@@ -43,9 +44,13 @@ export interface ScreencastOpts {
   fps?: number;
   pixfmt?: "mjpeg" | "bgra";
   quality?: number;
-  /** Where frames go. Default: ffplay window (interactive) or stdout (piped). */
-  sink?: "ffplay" | "stdout" | "file";
+  /** Where frames go. Default: ffplay window (interactive) or stdout (piped).
+   * "tcp": listen on `port` (default 7878) and fan frames out to every
+   * connected client — the "Native Video Output" mode. */
+  sink?: "ffplay" | "stdout" | "file" | "tcp";
   file?: string;
+  /** TCP server port when `sink === "tcp"`. */
+  port?: number;
   /** adb serial, if more than one device is attached. */
   serial?: string;
   /** stderr log line per update. */
@@ -174,6 +179,61 @@ async function sendRecord(pipe: UsbInterface, tag: string, body: Uint8Array): Pr
 const PIXFMT_BGRA = 1;
 const PIXFMT_MJPEG = 3;
 
+/** TCP server sink: listen on `opts.port` (default 7878) and fan each frame
+ *  out to every connected client. Slow clients are dropped (per-socket queue
+ *  budget) so one stuck reader can't stall the whole stream. */
+function makeTcpSink(
+  opts: ScreencastOpts,
+  w: number,
+  h: number,
+  fps: number,
+  pixfmt: number,
+  pfLabel: string,
+): { stream: Writable; cleanup: () => void } {
+  const port = opts.port ?? 7878;
+  const clients = new Set<Socket>();
+  const SLOW_LIMIT = 8 << 20; // 8 MiB per-client backlog budget
+  const server: Server = createServer((sock) => {
+    sock.setNoDelay(true);
+    clients.add(sock);
+    opts.log(`tcp: client connected from ${sock.remoteAddress}:${sock.remotePort} (${clients.size} total)`);
+    const drop = () => { clients.delete(sock); try { sock.destroy(); } catch {} };
+    sock.on("error", drop);
+    sock.on("close", () => {
+      clients.delete(sock);
+      opts.log(`tcp: client gone (${clients.size} total)`);
+    });
+  });
+  server.listen(port, "127.0.0.1", () => {
+    opts.log(`tcp: listening on 127.0.0.1:${port} — ${pfLabel} ${w}x${h}@${fps}; `
+      + (pixfmt === PIXFMT_MJPEG
+        ? `decode with: ffplay -f mjpeg -framerate ${fps} tcp://127.0.0.1:${port}`
+        : `decode with: ffplay -f rawvideo -pixel_format bgra -video_size ${w}x${h} -framerate ${fps} tcp://127.0.0.1:${port}`));
+  });
+  const stream = new Writable({
+    write(chunk, _enc, cb) {
+      for (const sock of clients) {
+        if (sock.writableLength > SLOW_LIMIT) {
+          opts.log(`tcp: dropping slow client ${sock.remoteAddress}:${sock.remotePort} (${sock.writableLength} B queued)`);
+          clients.delete(sock);
+          try { sock.destroy(); } catch {}
+          continue;
+        }
+        try { sock.write(chunk); } catch { /* client drop handled by its own listeners */ }
+      }
+      cb();
+    },
+  });
+  return {
+    stream,
+    cleanup: () => {
+      for (const sock of clients) try { sock.destroy(); } catch {}
+      clients.clear();
+      try { server.close(); } catch {}
+    },
+  };
+}
+
 /** Pick the frame destination. ffplay is spawned once we know W/H. */
 function makeSink(opts: ScreencastOpts, w: number, h: number, fps: number, pixfmt: number): { stream: Writable; cleanup: () => void } {
   const sink = opts.sink ?? (process.stdout.isTTY ? "ffplay" : "stdout");
@@ -191,6 +251,9 @@ function makeSink(opts: ScreencastOpts, w: number, h: number, fps: number, pixfm
     const ws = createWriteStream(opts.file);
     opts.log(`writing ${pfLabel} to ${opts.file} (${w}x${h}@${fps}, pixfmt ${pfLabel})`);
     return { stream: ws, cleanup: () => ws.end() };
+  }
+  if (sink === "tcp") {
+    return makeTcpSink(opts, w, h, fps, pixfmt, pfLabel);
   }
   // ffplay
   const args = pixfmt === PIXFMT_MJPEG
