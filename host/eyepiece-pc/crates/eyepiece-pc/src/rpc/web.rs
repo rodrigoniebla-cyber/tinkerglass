@@ -416,22 +416,57 @@ async fn mod_set_config(
     )
 }
 
-/// GET /api/updater/check — fetch the host app's latest release manifest.
-/// Not wired: no HTTPS client in this crate's deps. Adding reqwest with rustls
-/// is the natural next step.
+/// GET /api/updater/check — fetch the host app's latest release manifest from
+/// the URL configured via `EYEPIECE_UPDATER_URL` (empty value disables the
+/// check). 404 → latest=null (repo may have no releases yet). Network errors
+/// surface as `error` in the body with a 200 status — updater failures must
+/// not break the app. Signature verification is a separate concern.
 async fn updater_check(State(app): State<App>, headers: HeaderMap) -> HttpResponse {
     if !own_page(&app, &headers) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
-    no_store_json(
-        StatusCode::OK,
-        serde_json::json!({
-            "current": env!("CARGO_PKG_VERSION"),
-            "latest": null,
-            "notice": "updater check is not wired yet (no HTTPS client in eyepiece-pc deps); \
-                       see docs/redesign.md §4",
-        }),
-    )
+    let current = env!("CARGO_PKG_VERSION");
+    let Some(url) = crate::updater::configured_url() else {
+        return no_store_json(
+            StatusCode::OK,
+            serde_json::json!({
+                "current": current,
+                "latest": null,
+                "manifest": null,
+                "error": null,
+                "disabled": true,
+            }),
+        );
+    };
+    match crate::updater::check_latest(&url).await {
+        Ok(Some(m)) => no_store_json(
+            StatusCode::OK,
+            serde_json::json!({
+                "current": current,
+                "latest": m.tag_name,
+                "manifest": m,
+                "error": null,
+            }),
+        ),
+        Ok(None) => no_store_json(
+            StatusCode::OK,
+            serde_json::json!({
+                "current": current,
+                "latest": null,
+                "manifest": null,
+                "error": null,
+            }),
+        ),
+        Err(e) => no_store_json(
+            StatusCode::OK,
+            serde_json::json!({
+                "current": current,
+                "latest": null,
+                "manifest": null,
+                "error": e,
+            }),
+        ),
+    }
 }
 
 /// POST /api/updater/download — fetch + verify an update bundle. Not wired.

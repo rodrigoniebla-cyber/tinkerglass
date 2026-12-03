@@ -9,6 +9,7 @@ pub mod goggles;
 pub mod preview;
 pub mod rpc;
 pub mod session;
+pub mod updater;
 #[cfg(feature = "tray")]
 mod tray;
 
