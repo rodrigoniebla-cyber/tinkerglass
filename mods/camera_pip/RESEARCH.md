@@ -42,8 +42,17 @@ them. v0.2 needs the following.
 1. **Identify the Real View sensor.** Narrow the three `snsr_intf*` by
    opening each with `VIDIOC_SUBDEV_G_FMT`. The air-unit feed on the
    Goggles 3 comes in on the "yin" video pipe (video2); the outward
-   camera is one of `snsr_intf0..2` landing on `yout0..2`. Use
-   `./tg dev probe` first to get the current list.
+   camera is one of `snsr_intf0..2` landing on `yout0..2`.
+
+   A `camera_probe` binary ships in `mods/camera_pip/bin/camera_probe`
+   that does this. Run it in stock DJI boot (not tinkerglass boot) so
+   `dji_camera3` has configured the pipeline; in tinkerglass boot every
+   subdev reports 0x0 because the UI that owns the pipeline is stopped.
+   Tested in tinkerglass mode: the probe runs and is safe (read-only
+   ioctl, no VIDIOC_SUBDEV_S_FMT), it just gets zeros. The simplest way
+   to get it running against a live pipeline is to boot stock DJI
+   (`./tg boot never` then power-cycle), run the probe over ADB, and
+   match the output resolution to the known Real View sensor spec.
 2. **Share the frames, don't grab the device.** `dji_camera3` already holds
    the capture. Options:
    - A kernel `/dev/v4l2loopback`-style tap, if present (none found so far).
