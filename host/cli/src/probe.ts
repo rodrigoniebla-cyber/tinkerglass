@@ -210,6 +210,14 @@ register(`${DEV}probe`, {
     out(`  live-view binaries: ${probe.bitrate.liveview_binaries_present.join(", ")}`);
     out(`  dji_cst pid: ${probe.bitrate.dji_cst_pid ?? "not running"}`);
     out(`  ${probe.bitrate.note}`);
+    out("");
+    out("=== deeper on-device probes (after `tg dev push <mod>`) ===");
+    out("  /vendor/tinkerglass/current/mods/camera_pip/bin/camera_probe");
+    out("     opens each v4l-subdev read-only and prints VIDIOC_SUBDEV_G_FMT");
+    out("  /vendor/tinkerglass/current/mods/font_engine/bin/font_probe");
+    out("     dji_glasses /proc/<pid>/maps sorted by r--p size (candidate atlases)");
+    out("  /vendor/tinkerglass/current/mods/mobile_bitrate/bin/duml_probe");
+    out("     DUML endpoint candidates with the process holding each");
     return 0;
   },
 });
