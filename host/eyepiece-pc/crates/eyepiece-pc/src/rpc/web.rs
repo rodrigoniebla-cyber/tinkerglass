@@ -566,6 +566,13 @@ async fn wifi_disconnect(State(app): State<App>, headers: HeaderMap) -> HttpResp
 /// bundle to the goggles over the ControlLink) is still a separate concern.
 /// Signature verification (ed25519 over the manifest) is a follow-up — see
 /// the TODO in `crate::marketplace`.
+/// Download + verify a marketplace bundle and stage it.
+///
+/// The browser does the actual on-device install over WebUSB with the existing
+/// TS installer (`host/core/src/install.ts`) — the server only produces a
+/// verified file for the browser to pick up. Call `GET /api/marketplace/staged/{sha256}`
+/// to stream the bundle bytes; that endpoint deletes the staged copy after a
+/// successful read, so one install == one fetch.
 async fn marketplace_install(State(app): State<App>, headers: HeaderMap, body: String) -> HttpResponse {
     if !own_page(&app, &headers) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
@@ -588,6 +595,7 @@ async fn marketplace_install(State(app): State<App>, headers: HeaderMap, body: S
             );
         }
     };
+    let expected_sha = req.sha256.to_lowercase();
     let staged = match crate::marketplace::download_and_verify(&req, &staging_dir).await {
         Ok(r) => r,
         Err(e) => {
@@ -597,57 +605,72 @@ async fn marketplace_install(State(app): State<App>, headers: HeaderMap, body: S
             );
         }
     };
-    // Hand the staged bundle to tgd via the ControlLink. If the goggles aren't up yet (the
-    // worker hasn't spawned the Monitor, or the link is down), return ok=false and leave the
-    // staged file in place for a retry.
-    let Some(goggles) = app.goggles.get().cloned() else {
-        return no_store_json(
-            StatusCode::OK,
-            serde_json::json!({
-                "ok": false,
-                "error": "goggles monitor not yet ready; try again in a moment",
-                "path": staged.path.to_string_lossy(),
-                "bytes": staged.bytes,
-            }),
-        );
-    };
-    let stage_path = staged.path.to_string_lossy().into_owned();
-    let bytes = staged.bytes;
-    let staged_path = staged.path.clone();
-    let install = tokio::task::spawn_blocking(move || goggles.install(stage_path)).await;
-    match install {
-        Ok(Ok(version)) => {
-            // tgd owns the installed copy now; drop the staged tempfile so marketplace-staging
-            // doesn't accumulate. Failure to delete isn't fatal — the next install prunes it.
-            let _ = tokio::fs::remove_file(&staged_path).await;
-            no_store_json(
-                StatusCode::OK,
-                serde_json::json!({
-                    "ok": true,
-                    "version": version,
-                    "bytes": bytes,
-                }),
-            )
-        }
-        Ok(Err(e)) => no_store_json(
-            StatusCode::OK,
-            serde_json::json!({
-                "ok": false,
-                "error": e,
-                "path": staged.path.to_string_lossy(),
-                "bytes": bytes,
-            }),
-        ),
-        Err(e) => no_store_json(
-            StatusCode::OK,
-            serde_json::json!({
-                "ok": false,
-                "error": format!("install task panicked: {e}"),
-                "path": staged.path.to_string_lossy(),
-                "bytes": bytes,
-            }),
-        ),
+    no_store_json(
+        StatusCode::OK,
+        serde_json::json!({
+            "ok": true,
+            "bytes": staged.bytes,
+            "sha256": expected_sha,
+        }),
+    )
+}
+
+/// Stream a staged bundle to the browser and delete it after.
+///
+/// The browser addresses a staged file by its sha256 (which it just verified
+/// through `marketplace_install`). We re-check the hash is 64 hex chars and
+/// reject anything else before touching the filesystem, so the path never
+/// comes from arbitrary input. Content-Type is `application/octet-stream` so
+/// the browser's `response.arrayBuffer()` produces the raw zip bytes to feed
+/// into `readBundle()`.
+async fn marketplace_staged_get(
+    State(app): State<App>,
+    headers: HeaderMap,
+    axum::extract::Path(sha): axum::extract::Path<String>,
+) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
+    let sha = sha.to_lowercase();
+    if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return (StatusCode::BAD_REQUEST, "invalid sha256").into_response();
+    }
+    let staging_dir = match marketplace_staging_dir() {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    };
+    // Scan the staging dir for a file whose on-disk hash matches `sha`; this
+    // keeps the API honest when download_and_verify's naming scheme ever
+    // changes, and refuses anything we didn't produce ourselves.
+    let entry = match tokio::task::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        for entry in std::fs::read_dir(&staging_dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if !entry.file_type().map_err(|e| e.to_string())?.is_file() { continue; }
+            let path = entry.path();
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            let hash = Sha256::digest(&bytes);
+            if hex::encode(hash) == sha {
+                return Ok::<_, String>(Some((path, bytes)));
+            }
+        }
+        Ok(None)
+    }).await {
+        Ok(Ok(Some(hit))) => hit,
+        Ok(Ok(None)) => return (StatusCode::NOT_FOUND, "no staged bundle with that sha256").into_response(),
+        Ok(Err(e)) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("staged read task: {e}")).into_response(),
+    };
+    let (path, bytes) = entry;
+    let _ = tokio::fs::remove_file(&path).await;
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    ).into_response()
 }
 
 /// Where downloaded (but not yet installed) bundles land. Sibling of the
@@ -1098,6 +1121,7 @@ pub(super) fn run(
         .route("/api/wifi/status", get(wifi_status))
         .route("/api/wifi/disconnect", post(wifi_disconnect))
         .route("/api/marketplace/install", post(marketplace_install))
+        .route("/api/marketplace/staged/{sha}", get(marketplace_staged_get))
         .route("/api/quit", get(quit))
         .fallback_service(ServeDir::new(site))
         .layer(middleware::from_fn_with_state(app.clone(), protect))

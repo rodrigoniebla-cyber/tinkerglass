@@ -11,6 +11,14 @@
   let loading = $state(true);
   let query = $state("");
 
+  // Per-mod install status: "idle" | "downloading" | "ready" | "error:<msg>".
+  // The browser's job (option 2 of the H plan) is to pick the verified bundle
+  // up from the server's staging dir and hand it to the on-device installer.
+  // The staged-fetch step is live here; the LinkGoggles-backed install() call
+  // is the follow-up (see docs/resume-plan.md §H: needs a LinkGoggles→Device
+  // adapter in host/core before install.ts can run over the link).
+  let installStatus: Record<string, string> = $state({});
+
   async function textFetch(u: string): Promise<string> {
     const res = await fetch(u);
     if (!res.ok) throw new Error(`fetch failed: HTTP ${res.status}`);
@@ -49,6 +57,41 @@
   function latest(mod: CatalogMod): string {
     return mod.versions[0]?.version ?? "—";
   }
+
+  async function install(mod: CatalogMod, event: MouseEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    const v = mod.versions[0];
+    if (!v) return;
+    installStatus[mod.id] = "downloading";
+    try {
+      // 1. Server downloads + verifies sha256 + ed25519; stages to disk.
+      const res = await fetch("/api/marketplace/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: v.bundle_url,
+          sha256: v.sha256,
+          expected_size: v.bundle_size,
+          tag: `${mod.id}-${v.version}`,
+        }),
+      });
+      const j = (await res.json()) as { ok: boolean; sha256?: string; bytes?: number; error?: string };
+      if (!j.ok || !j.sha256) throw new Error(j.error ?? `HTTP ${res.status}`);
+      // 2. Fetch the verified bundle out of staging (one-shot; server deletes
+      //    after). The ArrayBuffer here is what readBundle() in host/core
+      //    expects as its first arg once the LinkGoggles→Device adapter lands.
+      const blobRes = await fetch(`/api/marketplace/staged/${encodeURIComponent(j.sha256)}`);
+      if (!blobRes.ok) throw new Error(`staged fetch failed: HTTP ${blobRes.status}`);
+      const buf = new Uint8Array(await blobRes.arrayBuffer());
+      if (buf.length !== j.bytes) throw new Error(`bundle size mismatch: got ${buf.length}, expected ${j.bytes}`);
+      // 3. TODO (follow-up): parse with readBundle() and run install() over LinkGoggles.
+      //    Blocked on LinkGoggles→Device adapter; see docs/resume-plan.md §H.
+      installStatus[mod.id] = `ready: ${buf.length} bytes verified (install-on-device: pending LinkGoggles adapter)`;
+    } catch (e) {
+      installStatus[mod.id] = `error: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
 </script>
 
 <div class="page">
@@ -86,6 +129,19 @@
             <p class="desc">{mod.description}</p>
             <p class="meta">Version {latest(mod)} · by {mod.author}</p>
           </a>
+          <div class="install-row">
+            <button
+              type="button"
+              class="install"
+              disabled={installStatus[mod.id] === "downloading" || !mod.versions[0]}
+              onclick={(e) => install(mod, e)}
+            >{installStatus[mod.id] === "downloading" ? "Downloading…" : "Install"}</button>
+            {#if installStatus[mod.id] && installStatus[mod.id] !== "downloading"}
+              <span class="install-status" class:err={installStatus[mod.id].startsWith("error:")}>
+                {installStatus[mod.id]}
+              </span>
+            {/if}
+          </div>
         </li>
       {/each}
     </ul>
@@ -192,5 +248,34 @@
     margin-top: 8px;
     padding: 6px 12px;
     cursor: pointer;
+  }
+  .install-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    flex-wrap: wrap;
+  }
+  .install {
+    padding: 4px 12px;
+    font-size: 0.85rem;
+    border: 1px solid #0a66c2;
+    background: #0a66c2;
+    color: #fff;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .install:disabled {
+    background: #888;
+    border-color: #888;
+    cursor: not-allowed;
+  }
+  .install-status {
+    font-size: 0.75rem;
+    color: #555;
+    word-break: break-word;
+  }
+  .install-status.err {
+    color: #a00;
   }
 </style>

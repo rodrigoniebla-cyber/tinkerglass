@@ -7,10 +7,15 @@ memory files have the same plan plus the local-only hardware rule.
 
 ## Hard rules (binding on every agent and subagent)
 
-1. **Only the user touches the physical DJI Goggles 3.** Never run `./tg adb`,
-   `./tg dev push`, `./tg dev shell`, `./tg dev key`, `./tg start`,
-   `./tg boot`, `adb` directly, or anything that reaches the device.
-   Forks and subagents never touch it either. Host-side work only.
+1. **Hardware rule (updated 2026-12-03):** the **main agent** (this session's
+   top-level Claude) may run anything the task needs against the plugged-in
+   Goggles 3 — `./tg adb`, `./tg dev push`, `./tg dev shell`, `./tg dev key`,
+   `./tg start`, `./tg boot`, direct `adb`. Check AGENTS.md's "never" list
+   (rule 1 `/system`; rule 2 the DJI self-test scripts) before each command
+   and say in one line what the command does and why it's safe before
+   running. **Subagents and forks never touch hardware** — enforce this in
+   every delegated brief ("host-side only; no `./tg` command that reaches
+   the device").
 2. **Push to `tinkerglass-fork` remote (rodrigoniebla-cyber/tinkerglass)** —
    branch `tinkerglass/main-review`. Never push to `origin`
    (rodrigoniebla-cyber/toolya), `tinkerglass` (tinkerglass-org upstream),
@@ -190,23 +195,48 @@ Queue A–G is done. This window found F's device side broken and fixed it:
 | `748199b` | core.link `do_install` exec'd `/system/bin/tgd` (does not exist; tgd is `<version>/bin/tgd`), so every Install answered CODE_IO. Now runs the running version's tgd via `run_capture`, checks `stage_path` on its device form, requires a directory, passes tgd_fail's error text on, and BUSY comes from an in-process guard (tgd's exit 2 is a usage error, not a lock). Host test in `device/core/link/test`. Also fixed: the hello test missed `CAPABILITY_INSTALL`, and font_engine's `interposer` label broke `./tg dev build` (over 60 chars). |
 | `773ed9e` | `Monitor::install` timeout factored out (`install_within`), three unit tests |
 
-### Next: H. Getting the marketplace bundle onto the goggles (needs the owner's call)
+### H. Getting the marketplace bundle onto the goggles — **option 2 shipped, install-on-device is the follow-up**
 
-`marketplace_install` (eyepiece-pc `rpc/web.rs`) still sends the **PC's local** staged file
-path as `stage_path`; the goggles refuse it (not under `/data/vendor/tinkerglass/stage`).
-`tgd commit` takes a stage **directory** (`index` + `files/…`), which the TS installer
-(`host/core/src/install.ts`) builds from a bundle: planner, per-file modes, the index, then
-commit, session restart, USB mode, health check. Options, for the owner to pick:
+Owner picked option 2 on 2026-12-03: "Let the browser UI do it with the
+existing TS installer over the link (LinkGoggles), eyepiece-pc only
+downloading and verifying. No second planner."
 
-1. Port the upload half to Rust: unzip the bundle, `WriteFile` each entry into
-   `stage/files/…` plus the index over the ControlLink (eyepiece-link has no `write_file`
-   yet, and `WriteFile` carries no file mode, so tgd would have to set modes from the index —
-   check `write_version` does), then `install(stage)`. Duplicates the TS planner.
-2. Let the browser UI do it with the existing TS installer over the link (`LinkGoggles`),
-   eyepiece-pc only downloading and verifying. No second planner.
-3. A marketplace bundle format that already is a stage directory (tar of `index` + `files/`).
+Shipped this window:
 
-Not to be decided by an unattended run; until then H stays open.
+- `marketplace_install` (eyepiece-pc `rpc/web.rs`) now downloads + verifies
+  only. The response is `{ok, bytes, sha256}`; no ControlLink call anymore.
+  The `goggles.install` plumbing from F (`Monitor::install`, `Cmd::Install`,
+  `ControlLink::install`, device-side `do_install`) stays available for a
+  future CLI direct-install tool but is unused on the marketplace path.
+- New `GET /api/marketplace/staged/{sha256}` endpoint streams the verified
+  bundle to the browser as `application/octet-stream` and deletes the staged
+  copy after the read. The path parameter is rejected unless it's 64 hex
+  chars, and the handler scans the staging dir for a file whose on-disk
+  sha256 matches — so arbitrary paths never reach the filesystem.
+- Browser `/marketplace` page now has an **Install** button per mod. On
+  click it POSTs the install request, then GETs the staged bundle as an
+  `ArrayBuffer`, verifying `bytes` matches end-to-end. Status shows under
+  each card.
+
+**Follow-up — install-on-device.** `install()` in `host/core/src/install.ts`
+takes a `Device` (shell / push / pull). `LinkGoggles` implements `Goggles`
+(write_file / set_config / status) — a different, lower-level surface.
+Running `install()` over LinkGoggles needs one of:
+
+- A `LinkGogglesDevice` adapter in `host/core/src/` that implements
+  `Device` by composing LinkGoggles primitives. `sh()` is the tricky one:
+  either add a plain "exec" RPC to the control link (one more Install-sized
+  proto round), or synthesise it by writing a script and launching it. The
+  write/push mapping is straightforward (`LinkGoggles.writeFile`).
+- OR: refactor `install()` to take a smaller interface that LinkGoggles
+  already satisfies. Likely harder — `install()` is shell-heavy.
+
+Once one of those lands, the Install button becomes:
+```ts
+const bundle = await readBundle(buf, "marketplace");
+await install(dev, bundle, { mods, bootStart: false }, { ... });
+```
+replacing the "install-on-device: pending LinkGoggles adapter" status.
 
 ### Other small follow-ups (host-side, can be done unattended)
 - `docs/safety.md` now lists "Install over the control link" as host-tested, not validated
