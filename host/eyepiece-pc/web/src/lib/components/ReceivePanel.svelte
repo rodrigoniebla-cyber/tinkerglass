@@ -20,6 +20,7 @@
   // JPEG (Verisilicon ienc on /dev/ienc0) is the path to a stable 1080p60.
   import { onDestroy } from "svelte";
   import { launchGogglesMod } from "../rpc";
+  import { ScreencastDecoder } from "../screencast-decoder";
 
   // DJI goggles USB vendor id; the tinkerglass video interface uses protocol 3.
   const DJI_VID = 0x2ca3;
@@ -34,11 +35,12 @@
   const MAX_DIM = 7680;
 
   const PIXFMT_BGRA = 1;
+  const PIXFMT_H264 = 2;
   const PIXFMT_MJPEG = 3;
 
   let scale: 1 | 2 | 4 = $state(2);
   let fps = $state(30);
-  let pixfmt = $state<"mjpeg" | "bgra">("mjpeg");
+  let pixfmt = $state<"mjpeg" | "bgra" | "h264">("mjpeg");
   let quality = $state(75);
   let starting = $state(false);
   let running = $state(false);
@@ -53,6 +55,23 @@
   let abort = false;
   let imageData: ImageData | null = null;
   let readerPromise: Promise<void> | null = null;
+  let h264: ScreencastDecoder | null = null;
+
+  /** H.264 path: WebCodecs hands back a VideoFrame; blit it and release it. */
+  function drawVideoFrame(frame: VideoFrame): void {
+    try {
+      if (canvas) {
+        // Resizing a canvas clears it, so only do it when the size changes.
+        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+          canvas.width = frame.displayWidth;
+          canvas.height = frame.displayHeight;
+        }
+        canvas.getContext("2d")?.drawImage(frame, 0, 0);
+      }
+    } finally {
+      frame.close();
+    }
+  }
 
   function be32(bytes: Uint8Array, off: number): number {
     return ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0;
@@ -206,7 +225,14 @@
           if (canvas) { canvas.width = w; canvas.height = h; }
         } else if (tag === "FRAM" && payload.length >= 12 && info) {
           const frame = payload.subarray(12);
-          if (info.pixfmt === PIXFMT_MJPEG) {
+          if (info.pixfmt === PIXFMT_H264) {
+            // FRAM header: u64 pts_us, u32 flags (bit 0 = keyframe). Copy the AU:
+            // the carry buffer is reused before the decoder reads it.
+            const pts = Number(new DataView(payload.buffer, payload.byteOffset, 8).getBigUint64(0));
+            const keyframe = (be32(payload, 8) & 1) === 1;
+            h264?.push(new Uint8Array(frame), keyframe, pts);
+            shown++; bytes += frame.length;
+          } else if (info.pixfmt === PIXFMT_MJPEG) {
             // createImageBitmap is async; copy the frame bytes so the carry
             // buffer can advance while the decode happens.
             const copy = new Uint8Array(frame);
@@ -259,7 +285,8 @@
 
       const hello = new Uint8Array(8);
       putBe32(hello, 0, 2);   // protocol version (v2 = MJPEG)
-      putBe32(hello, 4, pixfmt === "mjpeg" ? PIXFMT_MJPEG : PIXFMT_BGRA);
+      putBe32(hello, 4, pixfmt === "mjpeg" ? PIXFMT_MJPEG : pixfmt === "h264" ? PIXFMT_H264 : PIXFMT_BGRA);
+      h264 = pixfmt === "h264" ? new ScreencastDecoder(drawVideoFrame) : null;
       await sendRecord("HELO", hello);
       running = true;
       abort = false;
@@ -278,6 +305,8 @@
     if (readerPromise) { try { await readerPromise; } catch { /* */ } readerPromise = null; }
     if (dev && iface >= 0) { try { await dev.releaseInterface(iface); } catch { /* */ } }
     if (dev) { try { await dev.close(); } catch { /* */ } }
+    h264?.close();
+    h264 = null;
     dev = null; iface = -1;
     running = false;
     stats = null;
@@ -324,6 +353,7 @@
         <select bind:value={pixfmt} disabled={starting}>
           <option value="mjpeg">MJPEG</option>
           <option value="bgra">BGRA (raw)</option>
+          <option value="h264">H.264 (hardware)</option>
         </select>
       </label>
       {#if pixfmt === "mjpeg"}
@@ -341,7 +371,7 @@
   {:else}
     <div class="row">
       <button onclick={stop}>Stop</button>
-      {#if info}<span class="small mono">{info.w}×{info.h} target {info.fps} fps · {info.pixfmt === 3 ? "MJPEG" : info.pixfmt === 1 ? "BGRA" : `pixfmt ${info.pixfmt}`}</span>{/if}
+      {#if info}<span class="small mono">{info.w}×{info.h} target {info.fps} fps · {info.pixfmt === 3 ? "MJPEG" : info.pixfmt === 2 ? "H.264" : info.pixfmt === 1 ? "BGRA" : `pixfmt ${info.pixfmt}`}</span>{/if}
       {#if stats}<span class="small mono">· shown {stats.shownFps.toFixed(1)} fps · {stats.mbps.toFixed(1)} Mbit/s</span>{/if}
     </div>
   {/if}
