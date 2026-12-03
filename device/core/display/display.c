@@ -43,13 +43,14 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #ifndef _GNU_SOURCE
-#define _GNU_SOURCE
+#define _GNU_SOURCE  /* CPU_SET, sched_setaffinity, memfd flags */
 #endif
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1083,6 +1084,22 @@ static long shm_capture_into(unsigned char *buf, int scale, int *w_out, int *h_o
 }
 
 static void shm_serve_client(int c) {
+    /* The 8.3 MB fb → shm memcpy at 1080p takes 7-24 ms end-to-end, with the
+     * variance coming from scheduler preemption by the GUI render thread on a
+     * 4-core SoC. Pin this worker to CPU 3 (the GUI renderer uses 0-2 under
+     * DJI's stock scheduling) so the memcpy runs to completion without a
+     * 10 ms CFS slice interruption. Also try to raise its priority. Both
+     * calls are soft — on EPERM we keep going with default scheduling.
+     *
+     * bionic doesn't export pthread_setaffinity_np, so use sched_setaffinity
+     * on gettid() (which, for the current thread, is identical). */
+    cpu_set_t aff;
+    CPU_ZERO(&aff);
+    CPU_SET(3, &aff);
+    (void)sched_setaffinity((pid_t)syscall(SYS_gettid), sizeof aff, &aff);
+    struct sched_param sp = { .sched_priority = 1 };
+    (void)pthread_setschedparam(pthread_self(), SCHED_RR, &sp);
+
     int memfd = syscall(SYS_memfd_create, "screencap", 1 /* MFD_CLOEXEC */);
     if (memfd < 0) { TG_LOG(H, TG_WARN, "screencap-shm: memfd_create: %s", strerror(errno)); return; }
     if (ftruncate(memfd, FRAME_SIZE) < 0) { TG_LOG(H, TG_WARN, "screencap-shm: ftruncate: %s", strerror(errno)); close(memfd); return; }
