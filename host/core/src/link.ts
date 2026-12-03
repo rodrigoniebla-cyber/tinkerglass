@@ -625,6 +625,14 @@ export async function openInterface(dev: USBDevice, protocol: number, what = "in
   }
   const packetSize = epOut.packetSize || 512;
   let closed = false;
+  // Keep several bulk IN transfers in flight so the kernel URB pool stays full
+  // and the device-side send() doesn't stall while we hand one completion up to
+  // the parser. Four × 64 KiB tracks a 1080p MJPEG frame without needing a
+  // bigger per-call allocation.
+  const PIPELINE = 4;
+  const pump = (): Promise<USBInTransferResult> => dev.transferIn(epIn.endpointNumber, 64 * 1024);
+  const inflight: Promise<USBInTransferResult>[] = [];
+  for (let i = 0; i < PIPELINE; i++) inflight.push(pump());
   return {
     interfaceNumber: iface.interfaceNumber,
     packetSize,
@@ -634,7 +642,8 @@ export async function openInterface(dev: USBDevice, protocol: number, what = "in
       if (data.length % packetSize === 0) await dev.transferOut(epOut.endpointNumber, new Uint8Array(0));
     },
     async recv() {
-      const r = await dev.transferIn(epIn.endpointNumber, 64 * 1024);
+      const r = await inflight.shift()!;
+      if (!closed) inflight.push(pump());
       if (r.status !== "ok") throw new LinkError(`USB read: ${r.status}`);
       return r.data ? new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength) : new Uint8Array(0);
     },
@@ -642,6 +651,9 @@ export async function openInterface(dev: USBDevice, protocol: number, what = "in
       if (closed) return;
       closed = true;
       try { await dev.releaseInterface(iface.interfaceNumber); } catch { /* already gone */ }
+      // Drain any remaining in-flight promises so they don't leak as unhandled rejections.
+      // The interface release above causes the kernel to cancel them with a non-ok status.
+      while (inflight.length) { try { await inflight.shift(); } catch { /* cancelled */ } }
     },
   };
 }

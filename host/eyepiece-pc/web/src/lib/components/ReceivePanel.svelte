@@ -142,10 +142,19 @@
     let shown = 0, bytes = 0, last = performance.now();
     let synced = false;
     let skipped = 0;
+    // Keep several bulk IN transfers in flight so the kernel URB pool stays
+    // full and the device-side send() doesn't stall while we decode the frame
+    // from the previous completion.
+    const PIPELINE = 4;
+    const READ_SIZE = 256 * 1024;
+    const pump = (): Promise<USBInTransferResult> => dev!.transferIn(epIn, READ_SIZE);
+    const inflight: Promise<USBInTransferResult>[] = [];
+    for (let i = 0; i < PIPELINE; i++) inflight.push(pump());
     while (!abort) {
       let chunk: Uint8Array;
       try {
-        const r = await dev.transferIn(epIn, 1 << 20);
+        const r = await inflight.shift()!;
+        if (!abort) inflight.push(pump());
         if (r.status !== "ok" || !r.data) { note = `usb read: ${r.status}`; return; }
         chunk = new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength);
       } catch (e) { note = (e as Error).message; return; }

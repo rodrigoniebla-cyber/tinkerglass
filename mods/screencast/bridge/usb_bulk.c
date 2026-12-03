@@ -150,6 +150,15 @@ int bulk_open(void) {
     if (g_ep_in < 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) < 0) goto fail;
     int flags = fcntl(pair[1], F_GETFL);
     if (flags < 0 || fcntl(pair[1], F_SETFL, flags | O_NONBLOCK) < 0) goto fail;
+    /* Enlarge the socketpair capacity so a transient USB-IN stall doesn't
+     * block send_frame for seconds. A 1080p MJPEG frame at q85 is ~400 KiB,
+     * well over the 208 KiB default; a 4 MiB buffer absorbs several frames
+     * of jitter. setsockopt silently clamps to /proc/sys/net/core/{wmem,rmem}_max
+     * — the actual effective size is still a win if the clamp is above 208 KiB. */
+    int sndbuf = 4 * 1024 * 1024;
+    int rcvbuf = 4 * 1024 * 1024;
+    (void)setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf);
+    (void)setsockopt(pair[1], SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof rcvbuf);
     g_server_fd = pair[0];
     g_pump_fd = pair[1];
     atomic_store(&g_stop, 0);
