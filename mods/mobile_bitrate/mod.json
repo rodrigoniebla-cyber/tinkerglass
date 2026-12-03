@@ -18,6 +18,11 @@
     "preload": {
       "src": ["mobile_bitrate.c"],
       "cflags": ["-U_FORTIFY_SOURCE"]
+    },
+    "bins": {
+      "duml_probe": {
+        "src": ["probe/duml_probe.c"]
+      }
     }
   },
   "config": {
