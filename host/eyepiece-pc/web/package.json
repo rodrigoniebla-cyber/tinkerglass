@@ -17,7 +17,12 @@
   },
   "dependencies": {
     "@sveltejs/kit": "^2.55.0",
+    "@yume-chan/adb": "^2.6.4",
+    "@yume-chan/adb-credential-web": "^2.1.0",
+    "@yume-chan/adb-daemon-webusb": "^2.3.2",
+    "@yume-chan/stream-extra": "^2.6.1",
     "chart.js": "^4.6.2",
+    "fflate": "^0.8.3",
     "protobufjs": "^7.5.4",
     "svelte": "^5.0.0"
   },

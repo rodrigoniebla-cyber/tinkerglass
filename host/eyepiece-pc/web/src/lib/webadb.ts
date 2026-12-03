@@ -1,0 +1,115 @@
+// The goggles over WebUSB: ya-webadb for ADB, implementing the host core's
+// Device interface. Also exposes the raw Adb for mod panels (PTY) and the USBDevice (the
+// control link and the video interface, claimed per interface next to ADB's).
+import { Adb, AdbDaemonTransport } from "@yume-chan/adb";
+import AdbWebCredentialStore from "@yume-chan/adb-credential-web";
+import { AdbDaemonWebUsbDevice, AdbDaemonWebUsbDeviceManager } from "@yume-chan/adb-daemon-webusb";
+import { ReadableStream } from "@yume-chan/stream-extra";
+import { device as contract } from "../../../../core/src/contract.ts";
+import { parseRc, sleep, wrapRc, type Device, type ShellResult } from "../../../../core/src/device.ts";
+
+const filters = [{ vendorId: contract.usb.vid }];
+
+function manager() {
+  const m = AdbDaemonWebUsbDeviceManager.BROWSER;
+  if (!m) throw new Error("WebUSB is not available in this browser (use Chrome or Edge)");
+  return m;
+}
+
+/** An already granted goggle in ADB mode (no click needed), or undefined. */
+export async function grantedAdbDevice(): Promise<AdbDaemonWebUsbDevice | undefined> {
+  return (await manager().getDevices({ filters }))[0];
+}
+
+async function open(d: AdbDaemonWebUsbDevice): Promise<Adb> {
+  let connection;
+  try {
+    connection = await d.connect();
+  } catch (e) {
+    if (e instanceof AdbDaemonWebUsbDevice.DeviceBusyError)
+      throw new Error("The goggles' ADB is in use by another program; close it, then Connect again:\n" +
+        "- an adb server: run adb kill-server (Android Studio and scrcpy start one)\n" +
+        "- another tab or window with this app");
+    throw e;
+  }
+  const transport = await AdbDaemonTransport.authenticate({
+    serial: d.serial,
+    connection,
+    credentialStore: new AdbWebCredentialStore("tinkerglass"),
+  });
+  return new Adb(transport);
+}
+
+export class WebAdbDevice implements Device {
+  label: string;
+  adb: Adb;
+  /** the goggles' USBDevice (ya-webadb has claimed only the ADB interface of it) */
+  usb: USBDevice;
+
+  private constructor(adb: Adb, serial: string, usb: USBDevice) {
+    this.adb = adb;
+    this.usb = usb;
+    this.label = `USB ${serial}`;
+  }
+
+  /** Connect to a granted device, or ask the user to pick one (needs a click). */
+  static async connect(pick: boolean): Promise<WebAdbDevice> {
+    let d = await grantedAdbDevice();
+    if (!d && pick) d = await manager().requestDevice({ filters });
+    if (!d) throw new Error("no goggles in ADB mode");
+    return new WebAdbDevice(await open(d), d.serial, d.raw);
+  }
+
+  async sh(cmd: string): Promise<ShellResult> {
+    return parseRc(await this.adb.subprocess.noneProtocol.spawnWaitText(wrapRc(cmd)));
+  }
+
+  async push(path: string, data: Uint8Array, mode = 0o644): Promise<void> {
+    const sync = await this.adb.sync();
+    try {
+      await sync.write({
+        filename: path,
+        file: new ReadableStream<Uint8Array>({ start(c) { c.enqueue(data); c.close(); } }),
+        permission: mode,
+      });
+    } finally {
+      await sync.dispose();
+    }
+  }
+
+  async pull(path: string): Promise<Uint8Array> {
+    const sync = await this.adb.sync();
+    try {
+      const reader = sync.read(path).getReader();
+      const parts: Uint8Array[] = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+      }
+      const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
+      let o = 0;
+      for (const p of parts) { out.set(p, o); o += p.length; }
+      return out;
+    } finally {
+      await sync.dispose();
+    }
+  }
+
+  /** After the goggles re-enumerated: the device stays granted, so no click. */
+  async reconnect(): Promise<void> {
+    try { await this.adb.close(); } catch { /* already gone */ }
+    for (let i = 0; i < 10; i++) {
+      const d = await grantedAdbDevice();
+      if (d) {
+        try { this.adb = await open(d); this.usb = d.raw; return; } catch { /* still settling */ }
+      }
+      await sleep(1000);
+    }
+    throw new Error("the goggles did not come back over USB");
+  }
+
+  async close(): Promise<void> {
+    try { await this.adb.close(); } catch { /* ignore */ }
+  }
+}
