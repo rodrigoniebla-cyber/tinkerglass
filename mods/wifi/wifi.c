@@ -9,6 +9,7 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -53,8 +54,26 @@ static void on_select(void *ctx) {
         TG_LOG(H, TG_WARN, "no SSID configured");
         return;
     }
-    TG_LOG(H, TG_INFO, "would bring up wlan0: ssid='%s' country=%s hidden=%d enabled=%d (driver + wpa_supplicant not wired yet)",
-           g_ssid, g_country, g_hidden, g_enabled);
+    /* Fire the agent asynchronously; it logs its own progress. The menu
+     * tap shouldn't block the UI thread. The PSK lives only on-device
+     * (in the mod's config file) — we pass it as argv to the agent, which
+     * is still a local-only process (no cross-process exposure that was
+     * not already there). SELinux under enforcing will likely block the
+     * agent's insmod + wpa_supplicant calls today; test with
+     * `./tg dev shell --permissive wifi_agent up ...` first. */
+    char psk[128];
+    psk[0] = 0;
+    (void)H->cfg_get(NULL, "psk", psk, sizeof psk);
+    char cmd[512];
+    int n = snprintf(cmd, sizeof cmd,
+        "/vendor/tinkerglass/current/mods/wifi/bin/wifi_agent up %s \"%s\" \"%s\" %s &",
+        g_country, g_ssid, psk, g_hidden ? "hidden" : "");
+    if (n < 0 || (size_t)n >= sizeof cmd) {
+        TG_LOG(H, TG_ERROR, "command too long");
+        return;
+    }
+    int r = system(cmd);
+    TG_LOG(H, TG_INFO, "spawned wifi_agent (exit code from shell: %d)", r);
 }
 
 __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {

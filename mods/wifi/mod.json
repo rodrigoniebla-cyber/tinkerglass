@@ -20,6 +20,11 @@
     "preload": {
       "src": ["wifi.c"],
       "cflags": ["-U_FORTIFY_SOURCE"]
+    },
+    "bins": {
+      "wifi_agent": {
+        "src": ["agent/wifi_agent.c"]
+      }
     }
   },
   "config": {
