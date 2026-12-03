@@ -5,19 +5,54 @@
     type Catalog,
     type CatalogMod,
   } from "$lib/marketplace";
+  import { readBundle } from "../../../../../core/src/bundle.ts";
+  import { defaultSelection } from "../../../../../core/src/plan.ts";
+  import { install } from "../../../../../core/src/install.ts";
+  import { firmwareInfo } from "../../../../../core/src/contract.ts";
+  import { WebAdbDevice } from "$lib/webadb";
 
   let catalog: Catalog | null = $state(null);
   let error: string | null = $state(null);
   let loading = $state(true);
   let query = $state("");
-
-  // Per-mod install status: "idle" | "downloading" | "ready" | "error:<msg>".
-  // The browser's job (option 2 of the H plan) is to pick the verified bundle
-  // up from the server's staging dir and hand it to the on-device installer.
-  // The staged-fetch step is live here; the LinkGoggles-backed install() call
-  // is the follow-up (see docs/resume-plan.md §H: needs a LinkGoggles→Device
-  // adapter in host/core before install.ts can run over the link).
+  // Per-mod install status line (top of card).
   let installStatus: Record<string, string> = $state({});
+  // Per-mod log strip (last ~6 lines shown), accumulated from install()'s log callback.
+  let logsByMod: Record<string, string[]> = $state({});
+  // Per-mod upload progress 0..100.
+  let progressByMod: Record<string, number> = $state({});
+
+  function pushLog(modId: string, s: string) {
+    const lines = [...(logsByMod[modId] ?? []), s];
+    if (lines.length > 100) lines.shift();
+    logsByMod[modId] = lines;
+  }
+
+  const anyInstalling = $derived(
+    Object.values(installStatus).some((s) => s === "downloading" || s.startsWith("installing")),
+  );
+
+  function installedIds(): string[] {
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage["eyepiece.installed"] : null;
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch { return []; }
+  }
+
+  function saveInstalledLocally(id: string, _version: string) {
+    try {
+      const ids = installedIds();
+      if (!ids.includes(id)) {
+        ids.push(id);
+        if (ids.length > 20) ids.shift();
+        localStorage["eyepiece.installed"] = JSON.stringify(ids);
+      }
+    } catch { /* storage disabled */ }
+  }
+
+  function isInstalled(id: string): boolean {
+    return installedIds().includes(id);
+  }
 
   async function textFetch(u: string): Promise<string> {
     const res = await fetch(u);
@@ -29,7 +64,12 @@
     loading = true;
     error = null;
     try {
-      catalog = await loadCatalog(DEFAULT_CATALOG_URL, textFetch);
+      // Allow a ?catalog= override so the page can be pointed at a local mock
+      // during development without touching DEFAULT_CATALOG_URL in core.
+      const override = typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("catalog")
+        : null;
+      catalog = await loadCatalog(override || DEFAULT_CATALOG_URL, textFetch);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
       catalog = null;
@@ -58,12 +98,15 @@
     return mod.versions[0]?.version ?? "—";
   }
 
-  async function install(mod: CatalogMod, event: MouseEvent) {
+  async function handleInstall(mod: CatalogMod, event: MouseEvent) {
     event.preventDefault();
     event.stopPropagation();
     const v = mod.versions[0];
     if (!v) return;
     installStatus[mod.id] = "downloading";
+    logsByMod[mod.id] = [];
+    progressByMod[mod.id] = 0;
+    let dev: WebAdbDevice | null = null;
     try {
       // 1. Server downloads + verifies sha256 + ed25519; stages to disk.
       const res = await fetch("/api/marketplace/install", {
@@ -78,18 +121,34 @@
       });
       const j = (await res.json()) as { ok: boolean; sha256?: string; bytes?: number; error?: string };
       if (!j.ok || !j.sha256) throw new Error(j.error ?? `HTTP ${res.status}`);
-      // 2. Fetch the verified bundle out of staging (one-shot; server deletes
-      //    after). The ArrayBuffer here is what readBundle() in host/core
-      //    expects as its first arg once the LinkGoggles→Device adapter lands.
+      // 2. Fetch the verified bundle out of staging (one-shot; server deletes after).
+      installStatus[mod.id] = "verifying bundle";
       const blobRes = await fetch(`/api/marketplace/staged/${encodeURIComponent(j.sha256)}`);
       if (!blobRes.ok) throw new Error(`staged fetch failed: HTTP ${blobRes.status}`);
       const buf = new Uint8Array(await blobRes.arrayBuffer());
       if (buf.length !== j.bytes) throw new Error(`bundle size mismatch: got ${buf.length}, expected ${j.bytes}`);
-      // 3. TODO (follow-up): parse with readBundle() and run install() over LinkGoggles.
-      //    Blocked on LinkGoggles→Device adapter; see docs/resume-plan.md §H.
-      installStatus[mod.id] = `ready: ${buf.length} bytes verified (install-on-device: pending LinkGoggles adapter)`;
+      // 3. Parse + verify every file.
+      const bundle = await readBundle(buf, "official");
+      // 4. Connect over WebUSB (this click is user-gestured).
+      installStatus[mod.id] = "connecting USB";
+      dev = await WebAdbDevice.connect(true);
+      // 5. Install (RAM only for now — no /vendor write, gone after reboot).
+      const sel = { mods: defaultSelection(bundle), bootStart: false };
+      const fw = firmwareInfo(null);
+      await install(dev, bundle, sel, {
+        firmware: fw,
+        target: "ram",
+        log: (s: string) => pushLog(mod.id, s),
+        step: (st: string) => (installStatus[mod.id] = `installing (${st}) ${progressByMod[mod.id] ?? 0}%`),
+        progress: (d: number, t: number) => (progressByMod[mod.id] = t ? Math.floor((d / t) * 100) : 0),
+        client: "marketplace web",
+      });
+      installStatus[mod.id] = "ready: installed (RAM)";
+      saveInstalledLocally(mod.id, v.version);
     } catch (e) {
       installStatus[mod.id] = `error: ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      if (dev) { try { await dev.close(); } catch { /* ignore */ } }
     }
   }
 </script>
@@ -133,15 +192,25 @@
             <button
               type="button"
               class="install"
-              disabled={installStatus[mod.id] === "downloading" || !mod.versions[0]}
-              onclick={(e) => install(mod, e)}
-            >{installStatus[mod.id] === "downloading" ? "Downloading…" : "Install"}</button>
+              disabled={anyInstalling || !mod.versions[0]}
+              onclick={(e) => handleInstall(mod, e)}
+            >{installStatus[mod.id] === "downloading" ? "Downloading…" : installStatus[mod.id]?.startsWith("installing") ? "Installing…" : "Install"}</button>
+            {#if isInstalled(mod.id)}
+              <span class="installed-badge">installed</span>
+            {/if}
             {#if installStatus[mod.id] && installStatus[mod.id] !== "downloading"}
               <span class="install-status" class:err={installStatus[mod.id].startsWith("error:")}>
                 {installStatus[mod.id]}
               </span>
             {/if}
           </div>
+          {#if logsByMod[mod.id]?.length}
+            <div class="log-strip" aria-label="Install log">
+              {#each logsByMod[mod.id].slice(-6) as line}
+                <div>{line}</div>
+              {/each}
+            </div>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -277,5 +346,26 @@
   }
   .install-status.err {
     color: #a00;
+  }
+  .installed-badge {
+    font-size: 0.65rem;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: #d8ead1;
+    color: #2a5a1a;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .log-strip {
+    font-family: ui-monospace, monospace;
+    font-size: 0.7rem;
+    color: #444;
+    background: #f5f5f5;
+    padding: 4px 6px;
+    border-radius: 4px;
+    max-height: 90px;
+    overflow-y: auto;
+    margin-top: 6px;
+    white-space: pre-wrap;
   }
 </style>
