@@ -42,7 +42,7 @@ function indexOfSubarray(hay: Uint8Array, needle: Uint8Array): number {
 export interface ScreencastOpts {
   scale?: 1 | 2 | 4;
   fps?: number;
-  pixfmt?: "mjpeg" | "bgra";
+  pixfmt?: "mjpeg" | "bgra" | "h264";
   quality?: number;
   /** Where frames go. Default: ffplay window (interactive) or stdout (piped).
    * "tcp": listen on `port` (default 7878) and fan frames out to every
@@ -177,6 +177,7 @@ async function sendRecord(pipe: UsbInterface, tag: string, body: Uint8Array): Pr
 }
 
 const PIXFMT_BGRA = 1;
+const PIXFMT_H264 = 2;
 const PIXFMT_MJPEG = 3;
 
 /** TCP server sink: listen on `opts.port` (default 7878) and fan each frame
@@ -237,10 +238,12 @@ function makeTcpSink(
 /** Pick the frame destination. ffplay is spawned once we know W/H. */
 function makeSink(opts: ScreencastOpts, w: number, h: number, fps: number, pixfmt: number): { stream: Writable; cleanup: () => void } {
   const sink = opts.sink ?? (process.stdout.isTTY ? "ffplay" : "stdout");
-  const pfLabel = pixfmt === PIXFMT_MJPEG ? "MJPEG" : "BGRA";
+  const pfLabel = pixfmt === PIXFMT_H264 ? "H264" : pixfmt === PIXFMT_MJPEG ? "MJPEG" : "BGRA";
   if (sink === "stdout") {
     if (pixfmt === PIXFMT_MJPEG) {
       opts.log(`writing MJPEG (concatenated JPEG frames) to stdout — decode with: ffplay -f mjpeg -framerate ${fps} -`);
+    } else if (pixfmt === PIXFMT_H264) {
+      opts.log(`writing raw H264 Annex-B to stdout — decode with: ffplay -f h264 -framerate ${fps} -`);
     } else {
       opts.log(`writing raw BGRA to stdout — decode with: ffplay -f rawvideo -pixel_format bgra -video_size ${w}x${h} -framerate ${fps} -`);
     }
@@ -263,6 +266,14 @@ function makeSink(opts: ScreencastOpts, w: number, h: number, fps: number, pixfm
         "-framerate", String(fps),
         "-i", "-",
         "-window_title", `tinkerglass screencast ${w}x${h}@${fps} MJPEG`,
+      ]
+    : pixfmt === PIXFMT_H264
+    ? [
+        "-loglevel", "warning",
+        "-f", "h264",
+        "-framerate", String(fps),
+        "-i", "-",
+        "-window_title", `tinkerglass screencast ${w}x${h}@${fps} H264`,
       ]
     : [
         "-loglevel", "warning",
@@ -314,7 +325,7 @@ export async function screencast(opts: ScreencastOpts): Promise<void> {
   // honour this to negotiate without a relaunch.
   const hello = new Uint8Array(8);
   putBe32(hello, 0, 2);             // protocol version (v2 = MJPEG added)
-  putBe32(hello, 4, opts.pixfmt === "mjpeg" ? PIXFMT_MJPEG : PIXFMT_BGRA);
+  putBe32(hello, 4, opts.pixfmt === "mjpeg" ? PIXFMT_MJPEG : opts.pixfmt === "h264" ? PIXFMT_H264 : PIXFMT_BGRA);
   await sendRecord(pipe, "HELO", hello);
 
   interface Sink { stream: Writable; cleanup: () => void }
@@ -334,7 +345,7 @@ export async function screencast(opts: ScreencastOpts): Promise<void> {
 
   await readLoop(pipe,
     (w, h, fps, pixfmt) => {
-      const pfLabel = pixfmt === PIXFMT_MJPEG ? "MJPEG" : "BGRA";
+      const pfLabel = pixfmt === PIXFMT_H264 ? "H264" : pixfmt === PIXFMT_MJPEG ? "MJPEG" : "BGRA";
       opts.log(`bridge INFO: ${w}x${h}@${fps} ${pfLabel}`);
       setSink(makeSink(opts, w, h, fps, pixfmt));
     },

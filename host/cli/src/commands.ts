@@ -483,7 +483,7 @@ register("doctor", {
 
 register("screencast", {
   summary: "USB video: receive the goggles' screen here (BGRA or MJPEG; MJPEG fits 1080p30)",
-  usage: "tg screencast [--scale=1|2|4] [--fps=N] [--pixfmt=mjpeg|bgra] [--quality=N] [--out=file.raw|.mjpeg|--stdout|--tcp[=PORT]] [--serial=S] [--send]",
+  usage: "tg screencast [--scale=1|2|4] [--fps=N] [--pixfmt=mjpeg|bgra|h264] [--quality=N] [--out=file.raw|.mjpeg|--stdout|--tcp[=PORT]] [--serial=S] [--send]",
   run: async (a, out) => {
     if (a.flags.has("send")) {
       out(
@@ -499,8 +499,8 @@ register("screencast", {
     if (scale !== undefined && ![1, 2, 4].includes(scale)) throw new Error("--scale must be 1, 2 or 4");
     if (fps !== undefined && (fps < 1 || fps > 60)) throw new Error("--fps must be 1..60");
     const pixfmtArg = flagStr(a, "pixfmt");
-    if (pixfmtArg !== undefined && !["mjpeg", "bgra"].includes(pixfmtArg))
-      throw new Error("--pixfmt must be 'mjpeg' or 'bgra'");
+    if (pixfmtArg !== undefined && !(["mjpeg", "bgra", "h264"] as string[]).includes(pixfmtArg))
+      throw new Error("--pixfmt must be 'mjpeg', 'bgra' or 'h264'");
     const qualityArg = flagStr(a, "quality") ? Number(flagStr(a, "quality")) : undefined;
     if (qualityArg !== undefined && (qualityArg < 1 || qualityArg > 100))
       throw new Error("--quality must be 1..100");
@@ -515,7 +515,7 @@ register("screencast", {
     await screencast({
       scale: scale as 1 | 2 | 4 | undefined,
       fps,
-      pixfmt: pixfmtArg as "mjpeg" | "bgra" | undefined,
+      pixfmt: pixfmtArg as "mjpeg" | "bgra" | "h264" | undefined,
       quality: qualityArg,
       sink,
       file: outFile,
