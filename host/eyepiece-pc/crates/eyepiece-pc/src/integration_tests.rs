@@ -236,7 +236,7 @@ async fn fetch_and_verify_mid_stream_disconnect_cleans_up() {
     let dir = tempdir("drop");
     let req = VerifiedDownload {
         url: server.url("/payload"),
-        sha256: sha256_hex(&vec![0xAB; 128]),
+        sha256: sha256_hex(&[0xAB; 128]),
         expected_size: None,
     };
     let err = fetch_and_verify_allowing_http(&req, &dir, "artifact.bin")
@@ -396,10 +396,8 @@ async fn marketplace_ed25519_wrong_signer_rejected_file_gone() {
     );
 }
 
-#[test]
-fn absolute_max_bytes_is_sane_for_this_test_module() {
-    // Tripwire: if MAX_BYTES ever drops below 2 MiB, the cap test above
-    // would stop exercising "expected_size trips first" and would need
-    // a rewrite.
-    assert!(MAX_BYTES >= 2 * 1024 * 1024);
-}
+// Tripwire: if MAX_BYTES ever drops below 2 MiB, the cap test above
+// would stop exercising "expected_size trips first" and would need
+// a rewrite. Compile-time assertion so a regression fails `cargo check`,
+// not just `cargo test`.
+const _: () = assert!(MAX_BYTES >= 2 * 1024 * 1024);
