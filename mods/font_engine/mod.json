@@ -36,7 +36,7 @@
     },
     "interposer": {
       "type": "bool",
-      "label": "Enable glyph interposer (experimental, inert until font_probe lands)",
+      "label": "Glyph interposer (inert until font_probe)",
       "default": false
     }
   },
