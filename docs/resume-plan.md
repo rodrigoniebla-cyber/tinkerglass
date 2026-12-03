@@ -91,7 +91,7 @@ Lives in `src/integration_tests.rs`. `cargo test --lib` on this macOS
 fails to link from a pre-existing ScreenCaptureKit SDK mismatch; CI
 Linux runs it.
 
-### D. `core.display::compose_overlay` design doc (prose only)
+### D. `core.display::compose_overlay` design doc (prose only) — **DONE** (`6827498`)
 - `docs/compose-overlay.md`: lay out the three options for how
   `camera_pip` gets a PiP onto the GUI plane — plane injection via
   `duss_hal_display_push_frame`, GUI-buffer blit from `core.display`'s
@@ -146,7 +146,9 @@ Deferred follow-ups (no blockers):
   checks in `do_install` are covered by code review but not yet by a
   dedicated tgd host test.
 
-### G. Polish and consolidation
+### G. Polish and consolidation — **DONE**
+`--help` on the probes and the README section landed in `01f5edc`; `./tg dev build
+--experimental` prints only the expected size-budget warning.
 - Add `--help` to every probe binary.
 - Strip any warnings from `./tg dev build --experimental` (there is a
   size budget warning that's expected; others should be fixed).
@@ -178,3 +180,46 @@ themselves per `docs/next-session.md`:
 5. Stop at 85–90% of the 5-hour window. If work remains and the
    session is still responsive, append a new section to this file
    with what's left for the following window and commit it.
+
+## 2026-12-03 window (cloud agent): A–G closed, what is next
+
+Queue A–G is done. This window found F's device side broken and fixed it:
+
+| Commit | What |
+|---|---|
+| `748199b` | core.link `do_install` exec'd `/system/bin/tgd` (does not exist; tgd is `<version>/bin/tgd`), so every Install answered CODE_IO. Now runs the running version's tgd via `run_capture`, checks `stage_path` on its device form, requires a directory, passes tgd_fail's error text on, and BUSY comes from an in-process guard (tgd's exit 2 is a usage error, not a lock). Host test in `device/core/link/test`. Also fixed: the hello test missed `CAPABILITY_INSTALL`, and font_engine's `interposer` label broke `./tg dev build` (over 60 chars). |
+| `773ed9e` | `Monitor::install` timeout factored out (`install_within`), three unit tests |
+
+### Next: H. Getting the marketplace bundle onto the goggles (needs the owner's call)
+
+`marketplace_install` (eyepiece-pc `rpc/web.rs`) still sends the **PC's local** staged file
+path as `stage_path`; the goggles refuse it (not under `/data/vendor/tinkerglass/stage`).
+`tgd commit` takes a stage **directory** (`index` + `files/…`), which the TS installer
+(`host/core/src/install.ts`) builds from a bundle: planner, per-file modes, the index, then
+commit, session restart, USB mode, health check. Options, for the owner to pick:
+
+1. Port the upload half to Rust: unzip the bundle, `WriteFile` each entry into
+   `stage/files/…` plus the index over the ControlLink (eyepiece-link has no `write_file`
+   yet, and `WriteFile` carries no file mode, so tgd would have to set modes from the index —
+   check `write_version` does), then `install(stage)`. Duplicates the TS planner.
+2. Let the browser UI do it with the existing TS installer over the link (`LinkGoggles`),
+   eyepiece-pc only downloading and verifying. No second planner.
+3. A marketplace bundle format that already is a stage directory (tar of `index` + `files/`).
+
+Not to be decided by an unattended run; until then H stays open.
+
+### Other small follow-ups (host-side, can be done unattended)
+- `docs/safety.md` now lists "Install over the control link" as host-tested, not validated
+  on hardware; open question there is whether `tgd commit` from `core.link`'s domain can
+  remount `/vendor` under enforcing (the user's hardware run).
+
+### Environment notes for the cloud container
+- The NDK is not preinstalled: `curl -L -o ndk.zip https://dl.google.com/android/repository/android-ndk-r27b-linux.zip`,
+  unzip to `~/Android/Sdk/ndk/27.1.12297006`.
+- `cargo check -p eyepiece-pc` needs `apt-get install libpipewire-0.3-dev libspa-0.2-dev
+  libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavfilter-dev
+  libavdevice-dev libclang-dev`. With those, `cargo test -p eyepiece-pc --lib` passes on Linux
+  (87 tests, including C's integration tests).
+- `pnpm test` also runs `host/eyepiece-pc/web`'s vitest: `pnpm install` there first.
+- In the cloud checkout the remote is `origin` = rodrigoniebla-cyber/tinkerglass (the fork);
+  rule 2's remote names are those of the owner's local checkout.
