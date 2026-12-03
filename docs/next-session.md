@@ -40,7 +40,12 @@ sensor is the `snsr_intf*` whose active format matches the outward camera's
 native resolution (not 0×0).
 
 **What it unblocks:** `camera_pip` can open `/dev/v4l-subdev<N>` directly
-in v0.2 instead of probing at startup.
+in v0.2 instead of probing at startup. The compositing strategy for
+PiP onto the GUI plane is pre-designed in
+[docs/compose-overlay.md](compose-overlay.md) — once the probe lands,
+pick Option 1 (plane injection) or fall back to Option 2 (GUI-buffer
+blit) based on which display planes stay idle during a stock boot
+trace.
 
 **If every subdev reports 0×0:** `dji_camera3` isn't running. You're in
 tinkerglass boot — run `./tg boot never` and power-cycle.
@@ -58,8 +63,12 @@ glyph-atlas magnitudes (hundreds of KB to a few MB, aligned to a page).
 
 **What it unblocks:** `font_engine` can `LD_PRELOAD`-interpose the
 atlas-lookup function once we know which library's `.rodata` holds the
-atlas (and its offset). Follow-up: `readelf -a /vendor/lib/.../<lib>.so`
-on the host side to narrow down the symbol.
+atlas (and its offset). The override shape already ships in
+`mods/font_engine/interposer/interposer.c` as a scaffold
+(`fe_placeholder_glyph_lookup`) — once the probe names the real
+function, rename the symbol there and flip the `interposer` config
+to `true`. Follow-up: `readelf -a /vendor/lib/.../<lib>.so` on the
+host side to narrow down the symbol.
 
 **If dji_glasses isn't running:** same fix as above — stock boot.
 
