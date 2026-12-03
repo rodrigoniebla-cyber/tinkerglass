@@ -9,6 +9,7 @@ import { generateProto } from "./genproto.ts";
 import { alias, commands, DEV, register, ROOT, type Args, type Out } from "./registry.ts";
 import "./web.ts";
 import "./aio.ts";
+import "./marketplace.ts";
 
 export function parseArgs(argv: string[]): Args {
   const flags = new Map<string, string | true>();
