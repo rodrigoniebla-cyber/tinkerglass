@@ -20,6 +20,9 @@ enum Cmd {
     Install { stage_path: String, reply: Sender<Result<String, String>> },
 }
 
+/// How long [`Monitor::install`] waits for the goggles' answer: the link's own Install timeout.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// The monitor: its last report and a way to change a setting.
 #[derive(Clone)]
 pub struct Monitor {
@@ -53,13 +56,17 @@ impl Monitor {
     /// Commit a staged bundle via the control link. Blocks up to two minutes waiting for the
     /// goggles' answer; returns the installed version id, or an error sentence.
     pub fn install(&self, stage_path: String) -> Result<String, String> {
+        self.install_within(stage_path, INSTALL_TIMEOUT)
+    }
+
+    fn install_within(&self, stage_path: String, timeout: Duration) -> Result<String, String> {
         let (tx, rx) = mpsc::channel();
         self.tx
             .send(Cmd::Install { stage_path, reply: tx })
             .map_err(|_| "goggles monitor has stopped".to_string())?;
-        match rx.recv_timeout(Duration::from_secs(120)) {
+        match rx.recv_timeout(timeout) {
             Ok(r) => r,
-            Err(RecvTimeoutError::Timeout) => Err("install did not finish in 120s".into()),
+            Err(RecvTimeoutError::Timeout) => Err(format!("install did not finish in {}s", timeout.as_secs())),
             Err(RecvTimeoutError::Disconnected) => Err("goggles monitor dropped the install reply".into()),
         }
     }
@@ -229,5 +236,61 @@ fn run(
         } else {
             thread::sleep(Duration::from_millis(20));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A monitor whose "worker" is the closure, run on a thread with the command receiver.
+    fn monitor(worker: impl FnOnce(Receiver<Cmd>) + Send + 'static) -> Monitor {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || worker(rx));
+        Monitor { tx, last: Arc::new(Mutex::new(wire::Goggles::default())) }
+    }
+
+    fn install_reply(rx: &Receiver<Cmd>) -> (String, Sender<Result<String, String>>) {
+        match rx.recv().expect("a command") {
+            Cmd::Install { stage_path, reply } => (stage_path, reply),
+            Cmd::Set { .. } => panic!("expected Install"),
+        }
+    }
+
+    #[test]
+    fn install_relays_the_workers_answer() {
+        let m = monitor(|rx| {
+            let (path, reply) = install_reply(&rx);
+            assert_eq!(path, "/data/vendor/tinkerglass/stage");
+            let _ = reply.send(Ok("v2".into()));
+        });
+        assert_eq!(m.install("/data/vendor/tinkerglass/stage".into()), Ok("v2".into()));
+        let m = monitor(|rx| {
+            let (_, reply) = install_reply(&rx);
+            let _ = reply.send(Err("install denied: no".into()));
+        });
+        assert_eq!(m.install("/x".into()), Err("install denied: no".into()));
+    }
+
+    #[test]
+    fn install_times_out_when_the_worker_does_not_answer() {
+        let (hold_tx, hold_rx) = mpsc::channel::<()>();
+        let m = monitor(move |rx| {
+            let (_, _reply) = install_reply(&rx);
+            let _ = hold_rx.recv(); // keep the reply sender alive past the timeout
+        });
+        let e = m.install_within("/x".into(), Duration::from_millis(50)).unwrap_err();
+        assert!(e.contains("did not finish"), "{e}");
+        drop(hold_tx);
+    }
+
+    #[test]
+    fn install_reports_a_dropped_reply_and_a_stopped_worker() {
+        let m = monitor(|rx| drop(install_reply(&rx)));
+        assert_eq!(m.install("/x".into()), Err("goggles monitor dropped the install reply".into()));
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        let m = Monitor { tx, last: Arc::new(Mutex::new(wire::Goggles::default())) };
+        assert_eq!(m.install("/x".into()), Err("goggles monitor has stopped".into()));
     }
 }
