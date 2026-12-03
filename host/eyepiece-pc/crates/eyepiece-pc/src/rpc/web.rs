@@ -514,18 +514,57 @@ async fn wifi_disconnect(State(app): State<App>, headers: HeaderMap) -> HttpResp
     not_implemented("needs the goggle-side WiFi agent; see docs/wifi.md")
 }
 
-/// POST /api/marketplace/install — download bundle + stage via tgd.
-/// Not wired: needs the HTTPS client, signature verification, and a tgd
-/// commit/finalize path over the control link.
+/// POST /api/marketplace/install — download a bundle over HTTPS, verify its
+/// sha256, stage it on disk. The tgd commit/finalize side (sending the staged
+/// bundle to the goggles over the ControlLink) is still a separate concern.
+/// Signature verification (ed25519 over the manifest) is a follow-up — see
+/// the TODO in `crate::marketplace`.
 async fn marketplace_install(State(app): State<App>, headers: HeaderMap, body: String) -> HttpResponse {
     if !own_page(&app, &headers) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
-    let _ = body;
-    not_implemented(
-        "needs HTTPS client + sha256/ed25519 verify + tgd commit/finalize over the control link; \
-         see docs/redesign.md §5",
-    )
+    let req: crate::marketplace::InstallRequest = match serde_json::from_str(&body) {
+        Ok(r) => r,
+        Err(e) => {
+            return no_store_json(
+                StatusCode::OK,
+                serde_json::json!({ "ok": false, "error": format!("bad request: {e}") }),
+            );
+        }
+    };
+    let staging_dir = match marketplace_staging_dir() {
+        Ok(p) => p,
+        Err(e) => {
+            return no_store_json(
+                StatusCode::OK,
+                serde_json::json!({ "ok": false, "error": e }),
+            );
+        }
+    };
+    match crate::marketplace::download_and_verify(&req, &staging_dir).await {
+        Ok(r) => no_store_json(
+            StatusCode::OK,
+            serde_json::json!({
+                "ok": true,
+                "path": r.path.to_string_lossy(),
+                "bytes": r.bytes,
+            }),
+        ),
+        Err(e) => no_store_json(
+            StatusCode::OK,
+            serde_json::json!({ "ok": false, "error": e }),
+        ),
+    }
+}
+
+/// Where downloaded (but not yet installed) bundles land. Sibling of the
+/// settings file, under the same config dir convention.
+fn marketplace_staging_dir() -> Result<std::path::PathBuf, String> {
+    let settings = super::settings_file()?;
+    let dir = settings
+        .parent()
+        .ok_or_else(|| "settings path has no parent".to_string())?;
+    Ok(dir.join("marketplace-staging"))
 }
 
 async fn upgrade(
