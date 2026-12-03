@@ -265,11 +265,30 @@ static int print_status(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        printf("wifi_agent — client-mode WiFi bring-up for DJI Goggles 3.\n"
+               "\n"
+               "Usage:\n"
+               "  wifi_agent up <country> <ssid> [psk] [hidden]\n"
+               "                                connect to an AP (or open if psk omitted)\n"
+               "  wifi_agent down               stop wpa_supplicant and bring wlan0 down\n"
+               "  wifi_agent status             print interface + supplicant state\n"
+               "  wifi_agent --help, -h         this message\n"
+               "\n"
+               "Exit codes: 0 = ok, 1 = runtime error, 2 = bad usage.\n"
+               "Validation: country is two uppercase letters (not XX); ssid 1-32 bytes\n"
+               "with no control chars / backslash / double-quote; psk open or 8-63\n"
+               "bytes with the same character rules.\n"
+               "SELinux: insmod and wpa_supplicant need the mod's domain to allow\n"
+               "them; use `./tg start --permissive` the first time.\n");
+        return 0;
+    }
     if (argc < 2) {
         fprintf(stderr,
             "usage: wifi_agent up <country> <ssid> [psk] [hidden]\n"
             "       wifi_agent down\n"
-            "       wifi_agent status\n");
+            "       wifi_agent status\n"
+            "       wifi_agent --help\n");
         return 2;
     }
     if (!strcmp(argv[1], "up"))     return bring_up(argc, argv);

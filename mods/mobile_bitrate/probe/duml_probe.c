@@ -148,6 +148,20 @@ static void list_unheld(int json, int *printed) {
 }
 
 int main(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            printf("duml_probe — map DUML endpoints and their owning daemons.\n"
+                   "\n"
+                   "Usage:\n"
+                   "  duml_probe              list candidate endpoints with holders\n"
+                   "  duml_probe --json       machine-readable\n"
+                   "  duml_probe --help, -h   this message\n"
+                   "\n"
+                   "Non-invasive: /proc/<pid>/fd walking, no opens. Run twice around a\n"
+                   "stock live-view bitrate slider move to isolate the opcode carrier.\n");
+            return 0;
+        }
+    }
     int json = argc > 1 && strcmp(argv[1], "--json") == 0;
     scan_all();
     int printed = 0;

@@ -97,6 +97,21 @@ static int probe_one(const char *node, int json, int *printed_any) {
 }
 
 int main(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            printf("camera_probe — identify the Real View camera on the Goggles 3.\n"
+                   "\n"
+                   "Usage:\n"
+                   "  camera_probe              print every v4l-subdev's active format\n"
+                   "  camera_probe --json       machine-readable\n"
+                   "  camera_probe --help, -h   this message\n"
+                   "\n"
+                   "Non-claiming: VIDIOC_SUBDEV_G_FMT on an already-open pipeline is\n"
+                   "harmless. This tool never calls VIDIOC_SUBDEV_S_FMT, so dji_camera3\n"
+                   "is undisturbed. Run under stock DJI boot for live formats.\n");
+            return 0;
+        }
+    }
     int json = argc > 1 && (strcmp(argv[1], "--json") == 0);
     DIR *d = opendir("/dev");
     if (!d) { perror("/dev"); return 1; }

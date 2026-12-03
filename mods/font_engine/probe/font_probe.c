@@ -73,6 +73,19 @@ int main(int argc, char **argv) {
     int json = 0;
     int pid = -1;
     for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            printf("font_probe — find the baked-in glyph atlas in dji_glasses.\n"
+                   "\n"
+                   "Usage:\n"
+                   "  font_probe              list candidate r--p regions in dji_glasses\n"
+                   "  font_probe <pid>        probe an arbitrary pid instead\n"
+                   "  font_probe --json       machine-readable\n"
+                   "  font_probe --help, -h   this message\n"
+                   "\n"
+                   "Non-invasive: reads /proc/<pid>/maps only. Never ptrace or peek.\n"
+                   "The atlas is usually the biggest r--p page in a non-libc library.\n");
+            return 0;
+        }
         if (!strcmp(argv[i], "--json")) json = 1;
         else if (argv[i][0] >= '0' && argv[i][0] <= '9') pid = atoi(argv[i]);
         else if (argv[i][0] == '-') { fprintf(stderr, "usage: %s [--json] [<pid>]\n", argv[0]); return 2; }
