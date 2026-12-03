@@ -18,6 +18,25 @@ const VIDEO_PROTOCOL = device.usb.protocols.video;       // 3
 const MAX_RECORD = 16 << 20;                             // match SCREENCAST_MAX_RECORD
 const DEFAULT_SCALE = 2;
 const DEFAULT_FPS = 15;
+// First record every session is INFO with body_len=24, so the length prefix is
+// 4(tag) + 24(body) = 28 = 0x0000001C, followed by the "INFO" tag. Scan for
+// this magic on connect to skip stale bytes left in the FunctionFS IN endpoint
+// buffer from a previous session (clears a USB wedge without power-cycling).
+const INFO_MAGIC = new Uint8Array([0x00, 0x00, 0x00, 0x1c, 0x49, 0x4e, 0x46, 0x4f]);
+// Sanity bounds for the INFO we land on; if width/height are implausible the
+// magic was a coincidence inside stale JPEG bytes, keep scanning.
+const MIN_DIM = 1;
+const MAX_DIM = 7680;
+
+function indexOfSubarray(hay: Uint8Array, needle: Uint8Array): number {
+  const h = hay.length, n = needle.length;
+  if (n === 0 || h < n) return -1;
+  outer: for (let i = 0; i + n <= h; i++) {
+    for (let j = 0; j < n; j++) if (hay[i + j] !== needle[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
 
 export interface ScreencastOpts {
   scale?: 1 | 2 | 4;
@@ -60,6 +79,8 @@ async function pickDevice(): Promise<USBDevice> {
 async function readLoop(pipe: UsbInterface, onInfo: (w: number, h: number, fps: number, pixfmt: number) => void,
                         onFrame: (buf: Uint8Array) => void, log: (s: string) => void): Promise<void> {
   let carry = new Uint8Array(0);
+  let synced = false;
+  let skipped = 0;
   while (true) {
     let chunk: Uint8Array;
     try { chunk = await pipe.recv(); }
@@ -70,6 +91,40 @@ async function readLoop(pipe: UsbInterface, onInfo: (w: number, h: number, fps: 
     const merged = new Uint8Array(carry.length + chunk.length);
     merged.set(carry, 0); merged.set(chunk, carry.length);
     carry = merged;
+
+    // Sync phase: FunctionFS bulk IN buffers can hold stale bytes from a
+    // previous session (power-cycle clears them per AGENTS.md). Rather than
+    // require the user to pull power, scan for the INFO magic that opens
+    // every valid session and discard anything before it.
+    while (!synced) {
+      const i = indexOfSubarray(carry, INFO_MAGIC);
+      if (i < 0) {
+        // keep enough tail to catch a magic split across chunks
+        const keep = Math.min(carry.length, INFO_MAGIC.length - 1);
+        skipped += carry.length - keep;
+        carry = carry.subarray(carry.length - keep);
+        break;
+      }
+      // Validate the INFO body: 24 bytes of (w,h,fpsN,fpsD,pixfmt,proto).
+      if (carry.length < i + 4 + 28) { // need full INFO (prefix+tag+body)
+        if (i > 0) { skipped += i; carry = carry.subarray(i); }
+        break;
+      }
+      const w = be32(carry, i + 8), h = be32(carry, i + 12);
+      if (w < MIN_DIM || w > MAX_DIM || h < MIN_DIM || h > MAX_DIM) {
+        // false-positive magic inside stale JPEG bytes; keep scanning after it
+        skipped += i + INFO_MAGIC.length;
+        carry = carry.subarray(i + INFO_MAGIC.length);
+        continue;
+      }
+      if (i > 0 || skipped > 0) {
+        skipped += i;
+        log(`sync: skipped ${skipped} stale bytes before INFO`);
+      }
+      carry = carry.subarray(i);
+      synced = true;
+    }
+    if (!synced) continue;
 
     for (;;) {
       if (carry.length < 4) break;

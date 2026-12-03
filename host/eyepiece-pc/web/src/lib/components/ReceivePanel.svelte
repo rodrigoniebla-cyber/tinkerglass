@@ -25,6 +25,13 @@
   const DJI_VID = 0x2ca3;
   const VIDEO_PROTOCOL = 3;
   const MAX_RECORD = 16 * 1024 * 1024;
+  // First record every session is INFO with body_len=24 → length prefix is
+  // 4(tag)+24(body)=28=0x0000001C, followed by the "INFO" tag. Scan for this
+  // magic on connect to skip stale bytes left in the FunctionFS IN endpoint
+  // buffer from a previous session (clears a USB wedge without power-cycling).
+  const INFO_MAGIC = new Uint8Array([0x00, 0x00, 0x00, 0x1c, 0x49, 0x4e, 0x46, 0x4f]);
+  const MIN_DIM = 1;
+  const MAX_DIM = 7680;
 
   const PIXFMT_BGRA = 1;
   const PIXFMT_MJPEG = 3;
@@ -119,10 +126,22 @@
     }
   }
 
+  function indexOfSubarray(hay: Uint8Array, needle: Uint8Array): number {
+    const h = hay.length, n = needle.length;
+    if (n === 0 || h < n) return -1;
+    outer: for (let i = 0; i + n <= h; i++) {
+      for (let j = 0; j < n; j++) if (hay[i + j] !== needle[j]) continue outer;
+      return i;
+    }
+    return -1;
+  }
+
   async function readLoop(): Promise<void> {
     if (!dev) return;
     let carry = new Uint8Array(0);
     let shown = 0, bytes = 0, last = performance.now();
+    let synced = false;
+    let skipped = 0;
     while (!abort) {
       let chunk: Uint8Array;
       try {
@@ -134,6 +153,34 @@
       const merged = new Uint8Array(carry.length + chunk.length);
       merged.set(carry, 0); merged.set(chunk, carry.length);
       carry = merged;
+      // Discard any stale bytes left in the IN endpoint from a previous session
+      // (power-cycle used to be the only clearer) by scanning for the INFO magic.
+      while (!synced) {
+        const i = indexOfSubarray(carry, INFO_MAGIC);
+        if (i < 0) {
+          const keep = Math.min(carry.length, INFO_MAGIC.length - 1);
+          skipped += carry.length - keep;
+          carry = carry.subarray(carry.length - keep);
+          break;
+        }
+        if (carry.length < i + 4 + 28) {
+          if (i > 0) { skipped += i; carry = carry.subarray(i); }
+          break;
+        }
+        const w = be32(carry, i + 8), h = be32(carry, i + 12);
+        if (w < MIN_DIM || w > MAX_DIM || h < MIN_DIM || h > MAX_DIM) {
+          skipped += i + INFO_MAGIC.length;
+          carry = carry.subarray(i + INFO_MAGIC.length);
+          continue;
+        }
+        if (i > 0 || skipped > 0) {
+          skipped += i;
+          note = `sync: skipped ${skipped} stale bytes before INFO`;
+        }
+        carry = carry.subarray(i);
+        synced = true;
+      }
+      if (!synced) continue;
       for (;;) {
         if (carry.length < 4) break;
         const len = be32(carry, 0);
