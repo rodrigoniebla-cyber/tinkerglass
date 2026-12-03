@@ -296,6 +296,203 @@ async fn pick_file(State(app): State<App>, headers: HeaderMap) -> HttpResponse {
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
+// ----- stubs for the newer UI routes (marketplace browser, install wizard, -----
+// ----- mod settings, updater, wifi). Each needs own_page() like pick_file. -----
+
+fn no_store_json(status: StatusCode, body: serde_json::Value) -> HttpResponse {
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
+fn not_implemented(detail: &str) -> HttpResponse {
+    no_store_json(
+        StatusCode::NOT_IMPLEMENTED,
+        serde_json::json!({ "error": "not_implemented", "detail": detail }),
+    )
+}
+
+/// Onboarding-complete flag lives next to the main settings file.
+fn onboarding_flag_path() -> Result<std::path::PathBuf, String> {
+    let settings = super::settings_file()?;
+    let dir = settings.parent().ok_or_else(|| "settings path has no parent".to_string())?;
+    Ok(dir.join("onboarding.json"))
+}
+
+/// GET /api/usb/status — is the tinkerglass USB mode device present?
+/// Uses eyepiece-link's non-claiming probe so it does not disturb the Receive panel.
+async fn usb_status(State(app): State<App>, headers: HeaderMap) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let result = tokio::task::spawn_blocking(|| {
+        eyepiece_link::usb::probe(None, eyepiece_link::usb::TgInterface::Control1)
+    })
+    .await;
+    let (present, error) = match result {
+        Ok(Ok(())) => (true, None),
+        Ok(Err(e)) => (false, Some(e)),
+        Err(_) => (false, Some("probe task panicked".to_string())),
+    };
+    no_store_json(
+        StatusCode::OK,
+        serde_json::json!({ "present": present, "error": error }),
+    )
+}
+
+/// GET /api/onboarding/complete — current flag.
+async fn onboarding_get(State(app): State<App>, headers: HeaderMap) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let path = match onboarding_flag_path() {
+        Ok(p) => p,
+        Err(e) => return no_store_json(StatusCode::INTERNAL_SERVER_ERROR, serde_json::json!({ "error": e })),
+    };
+    let complete = match std::fs::read_to_string(&path) {
+        Ok(s) => s.contains("\"complete\": true"),
+        Err(_) => false,
+    };
+    no_store_json(StatusCode::OK, serde_json::json!({ "complete": complete }))
+}
+
+/// POST /api/onboarding/complete — mark it complete.
+async fn onboarding_post(State(app): State<App>, headers: HeaderMap) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let path = match onboarding_flag_path() {
+        Ok(p) => p,
+        Err(e) => return no_store_json(StatusCode::INTERNAL_SERVER_ERROR, serde_json::json!({ "error": e })),
+    };
+    let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {parent:?}: {e}"))?;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let body = serde_json::json!({ "complete": true, "completed_at": now });
+        std::fs::write(&path, serde_json::to_vec(&body).unwrap_or_default())
+            .map_err(|e| format!("write {path:?}: {e}"))
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => no_store_json(StatusCode::OK, serde_json::json!({ "complete": true })),
+        Ok(Err(e)) => no_store_json(StatusCode::INTERNAL_SERVER_ERROR, serde_json::json!({ "error": e })),
+        Err(_) => no_store_json(StatusCode::INTERNAL_SERVER_ERROR, serde_json::json!({ "error": "task panicked" })),
+    }
+}
+
+/// GET /api/mods/:id — per-mod manifest + current values.
+/// Not yet implemented: the ControlLink is owned by goggles.rs and we can't
+/// open a second one without conflicting. Needs the Cmd enum extended to
+/// route Schema/Config requests through the existing thread.
+async fn mod_get(State(app): State<App>, headers: HeaderMap, axum::extract::Path(_id): axum::extract::Path<String>) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    not_implemented(
+        "mod schema/values are served over the existing /api/rpc WebSocket as part of Goggles \
+         snapshot; this HTTP endpoint still needs its own channel through goggles.rs. The data \
+         is live over the WebSocket today — the per-mod route can read from there.",
+    )
+}
+
+/// POST /api/mods/:id/config — write new values.
+/// Same reason as mod_get above.
+async fn mod_set_config(
+    State(app): State<App>,
+    headers: HeaderMap,
+    axum::extract::Path(_id): axum::extract::Path<String>,
+    body: String,
+) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let _ = body;
+    not_implemented(
+        "ControlLink set_config call needs to route through goggles.rs's Cmd channel; pending \
+         that, use the SetProperties path in the existing /api/rpc WebSocket.",
+    )
+}
+
+/// GET /api/updater/check — fetch the host app's latest release manifest.
+/// Not wired: no HTTPS client in this crate's deps. Adding reqwest with rustls
+/// is the natural next step.
+async fn updater_check(State(app): State<App>, headers: HeaderMap) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    no_store_json(
+        StatusCode::OK,
+        serde_json::json!({
+            "current": env!("CARGO_PKG_VERSION"),
+            "latest": null,
+            "notice": "updater check is not wired yet (no HTTPS client in eyepiece-pc deps); \
+                       see docs/redesign.md §4",
+        }),
+    )
+}
+
+/// POST /api/updater/download — fetch + verify an update bundle. Not wired.
+async fn updater_download(State(app): State<App>, headers: HeaderMap, body: String) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let _ = body;
+    not_implemented("needs an HTTPS client + sha256 verify + platform-specific installer handoff")
+}
+
+/// POST /api/wifi/configure — send SSID/PSK to the goggles.
+/// Not wired: needs the goggle-side WiFi agent (docs/wifi.md) and a DUML path
+/// to send the config over the control link.
+async fn wifi_configure(State(app): State<App>, headers: HeaderMap, body: String) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let _ = body;
+    not_implemented(
+        "needs goggle-side agent (driver load, wpa_supplicant) and a control-link WIFI_CONFIG \
+         message; see docs/wifi.md §Goggle side",
+    )
+}
+
+/// GET /api/wifi/status — pessimistic default while the agent is unimplemented.
+async fn wifi_status(State(app): State<App>, headers: HeaderMap) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    no_store_json(
+        StatusCode::OK,
+        serde_json::json!({
+            "state": "DISABLED",
+            "error": "goggle-side WiFi agent is not running yet (see docs/wifi.md)",
+        }),
+    )
+}
+
+/// POST /api/wifi/disconnect — not wired, same reason as configure.
+async fn wifi_disconnect(State(app): State<App>, headers: HeaderMap) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    not_implemented("needs the goggle-side WiFi agent; see docs/wifi.md")
+}
+
+/// POST /api/marketplace/install — download bundle + stage via tgd.
+/// Not wired: needs the HTTPS client, signature verification, and a tgd
+/// commit/finalize path over the control link.
+async fn marketplace_install(State(app): State<App>, headers: HeaderMap, body: String) -> HttpResponse {
+    if !own_page(&app, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let _ = body;
+    not_implemented(
+        "needs HTTPS client + sha256/ed25519 verify + tgd commit/finalize over the control link; \
+         see docs/redesign.md §5",
+    )
+}
+
 async fn upgrade(
     State(app): State<App>,
     headers: HeaderMap,
@@ -719,6 +916,16 @@ pub(super) fn run(startup: Startup, options: WebOptions) -> Result<(), WebError>
         .route("/api/hello", get(hello).options(hello))
         .route("/api/pick-file", get(pick_file))
         .route("/api/launch-mod", post(launch_mod))
+        .route("/api/usb/status", get(usb_status))
+        .route("/api/onboarding/complete", get(onboarding_get).post(onboarding_post))
+        .route("/api/mods/{id}", get(mod_get))
+        .route("/api/mods/{id}/config", post(mod_set_config))
+        .route("/api/updater/check", get(updater_check))
+        .route("/api/updater/download", post(updater_download))
+        .route("/api/wifi/configure", post(wifi_configure))
+        .route("/api/wifi/status", get(wifi_status))
+        .route("/api/wifi/disconnect", post(wifi_disconnect))
+        .route("/api/marketplace/install", post(marketplace_install))
         .route("/api/quit", get(quit))
         .fallback_service(ServeDir::new(site))
         .layer(middleware::from_fn_with_state(app.clone(), protect))
