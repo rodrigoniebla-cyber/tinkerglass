@@ -382,9 +382,6 @@
 
 <main class="shell">
   <header class="topbar">
-    <a class="brand" href="/"
-      ><span class="brand-mark">E</span><span>eyepiece<span class="brand-sub"> / PC CONTROL</span></span></a
-    >
     <div class="header-actions">
       <StatusBar {workerStatus} {phase} {connected} {desiredRunning} noConnect={Boolean(values.no_connect)} />
       <button class="secondary quit-button" disabled={!workerConnected} onclick={() => (confirmingQuit = true)}>Quit</button>
@@ -519,32 +516,6 @@
     gap: 12px;
     border-bottom: 1px solid #252b2e;
   }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 11px;
-    color: inherit;
-    text-decoration: none;
-    font-size: 17px;
-    font-weight: 720;
-    letter-spacing: -0.03em;
-  }
-  .brand-mark {
-    display: grid;
-    width: 31px;
-    height: 31px;
-    place-items: center;
-    border-radius: 9px;
-    background: #9cddc9;
-    color: #10211c;
-    font-weight: 900;
-  }
-  .brand-sub {
-    color: #71807a;
-    font-size: 10px;
-    font-weight: 650;
-    letter-spacing: 0.12em;
-  }
   .alert {
     display: flex;
     align-items: center;
@@ -624,9 +595,6 @@
     .topbar {
       min-height: 62px;
       align-items: flex-start;
-    }
-    .brand-sub {
-      display: none;
     }
     .tabs {
       gap: 0;
