@@ -1,7 +1,11 @@
 # font_engine — what v0.1 is and what v0.2 needs
 
-**Status:** v0.1 is a scaffold. It builds, loads, reads the config and
-registers a menu entry. It does **not** yet replace any glyphs.
+**Status:** v0.1.1 wires the data-side loader. It builds, loads,
+mmaps the selected atlas from `data/font_engine/<name>.atlas`
+(falls back to stock if the file is missing / too big / can't be
+mapped) and exposes the region through `fe_current_atlas()`. It
+still does **not** replace any glyphs — the interposer is what the
+next hardware round (`font_probe` output) unblocks.
 
 ## What we found on the Goggles 3
 
@@ -22,11 +26,11 @@ shipping a new atlas and getting the renderer to look at ours.
 
 ## What v0.2 needs
 
-1. **Find the atlas.** Dump the memory maps of `dji_glasses` after it has
-   drawn one frame (`cat /proc/$(pidof dji_glasses)/maps`) and look for
-   large read-only `.rodata` segments that match a glyph-sized pattern
-   (e.g. 16×24 greyscale blocks). A known OSD character like the battery
-   icon or the digit `0` is a good needle.
+1. **Find the atlas.** Run the `font_probe` binary in `bin/` against a
+   live `dji_glasses` (see `docs/next-session.md`). It sorts the r--p
+   regions by size; the atlas is one of them. Narrow further by
+   `readelf -a` on the biggest non-libc library in that list, looking
+   for glyph-sized `.rodata` symbols.
 2. **Pick an interposition point.** Candidates in order of safety:
    - `LD_PRELOAD` the character-to-bitmap lookup. We need to identify the
      function (likely `_ZN…glyph…lookup…` or similar) by scanning
