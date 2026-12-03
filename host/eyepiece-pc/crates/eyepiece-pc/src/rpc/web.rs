@@ -469,13 +469,57 @@ async fn updater_check(State(app): State<App>, headers: HeaderMap) -> HttpRespon
     }
 }
 
-/// POST /api/updater/download — fetch + verify an update bundle. Not wired.
+/// POST /api/updater/download — download an update bundle over HTTPS,
+/// verify its sha256, stage it on disk. The platform-specific installer
+/// handoff (open .dmg on macOS, run .msi on Windows, chmod+run of an
+/// .AppImage on Linux) is a separate pass; this endpoint's scope stops at
+/// a verified, staged file.
 async fn updater_download(State(app): State<App>, headers: HeaderMap, body: String) -> HttpResponse {
     if !own_page(&app, &headers) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
-    let _ = body;
-    not_implemented("needs an HTTPS client + sha256 verify + platform-specific installer handoff")
+    let req: crate::updater::download::UpdateDownloadRequest = match serde_json::from_str(&body) {
+        Ok(r) => r,
+        Err(e) => {
+            return no_store_json(
+                StatusCode::OK,
+                serde_json::json!({ "ok": false, "error": format!("bad request: {e}") }),
+            );
+        }
+    };
+    let staging_dir = match updater_staging_dir() {
+        Ok(p) => p,
+        Err(e) => {
+            return no_store_json(
+                StatusCode::OK,
+                serde_json::json!({ "ok": false, "error": e }),
+            );
+        }
+    };
+    match crate::updater::download::download_update(&req, &staging_dir).await {
+        Ok(r) => no_store_json(
+            StatusCode::OK,
+            serde_json::json!({
+                "ok": true,
+                "path": r.path.to_string_lossy(),
+                "bytes": r.bytes,
+            }),
+        ),
+        Err(e) => no_store_json(
+            StatusCode::OK,
+            serde_json::json!({ "ok": false, "error": e }),
+        ),
+    }
+}
+
+/// Where downloaded (but not yet installed) update bundles land. Sibling
+/// of the settings file, same convention as marketplace_staging_dir.
+fn updater_staging_dir() -> Result<std::path::PathBuf, String> {
+    let settings = super::settings_file()?;
+    let dir = settings
+        .parent()
+        .ok_or_else(|| "settings path has no parent".to_string())?;
+    Ok(dir.join("updater-staging"))
 }
 
 /// POST /api/wifi/configure — send SSID/PSK to the goggles.

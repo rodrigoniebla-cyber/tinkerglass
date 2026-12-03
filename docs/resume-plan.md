@@ -40,7 +40,8 @@ working block. The latest set:
 
 | Commit | What |
 |---|---|
-| HEAD | eyepiece-pc: ed25519 signature verification in marketplace_install |
+| HEAD | updater: real download endpoint, factored marketplace downloader |
+| (prev) | eyepiece-pc: ed25519 signature verification in marketplace_install |
 | `09916c3` | eyepiece-pc: marketplace_install HTTPS + sha256 verify |
 | `bfd8583` | font_engine: data-side atlas loader (v0.1.1) |
 | `62b4cf5` | eyepiece-pc: updater_check real reqwest/rustls fetch |
@@ -62,15 +63,17 @@ verify error; tempfile is deleted on failure before the atomic rename.
 15 unit tests (parse, env loader, all four state combinations, wrong
 signer, wrong message, bad hex sig).
 
-### B. Updater `download` endpoint
-- Mirror the marketplace pattern: HTTPS + sha256 verify to a staging
-  dir, cap, const-time compare.
-- Do NOT attempt the installer handoff yet (dmg open, msi install,
-  AppImage chmod+run) — that's platform-specific and error-prone.
-  Return the staged path and let the caller decide; a follow-up
-  commit adds the handoff per OS.
-- Reuse `crate::marketplace::download_and_verify` by generalizing it
-  (same URL/sha256/size rules) rather than copying.
+### B. Updater `download` endpoint — **DONE**
+Landed. The download+verify core was factored into `crate::download`
+(`VerifiedDownload`, `StagedFile`, `MAX_BYTES`, `fetch_and_verify`)
+and shared with marketplace. New `crate::updater::download` adds
+filename sanitization (ascii alphanumerics + . - _; leading dots
+rejected; path separators stripped; falls back to `update.bin`) on
+top of the shared helper and exposes `download_update`. The POST
+/api/updater/download handler now parses an `UpdateDownloadRequest`
+(url, sha256, expected_size, optional tag) and stages to
+`<settings_parent>/updater-staging/`. Platform-specific installer
+handoff is still a separate pass.
 
 ### C. Host integration tests for updater/marketplace
 - Add an in-process `hyper` or `axum` test server to the Rust tests

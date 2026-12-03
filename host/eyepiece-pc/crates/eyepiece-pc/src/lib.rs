@@ -5,6 +5,7 @@
 
 pub mod cli;
 pub mod desktop;
+pub mod download;
 pub mod goggles;
 pub mod marketplace;
 pub mod preview;

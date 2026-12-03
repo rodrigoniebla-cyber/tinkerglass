@@ -9,6 +9,8 @@
 //! HTTP 404 is treated as `Ok(None)` because the real repository has no
 //! releases yet; in that case the UI should show "no update", not an error.
 
+pub mod download;
+
 use serde::Deserialize;
 use std::time::Duration;
 
