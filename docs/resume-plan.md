@@ -40,6 +40,7 @@ working block. The latest set:
 
 | Commit | What |
 |---|---|
+| HEAD | eyepiece-pc: ed25519 signature verification in marketplace_install |
 | `09916c3` | eyepiece-pc: marketplace_install HTTPS + sha256 verify |
 | `bfd8583` | font_engine: data-side atlas loader (v0.1.1) |
 | `62b4cf5` | eyepiece-pc: updater_check real reqwest/rustls fetch |
@@ -53,19 +54,13 @@ working block. The latest set:
 
 ## Host-side work queue (pick 2–4 per window, in rough order)
 
-### A. ed25519 signature verification in `marketplace_install`
-- Add `ed25519-dalek = "2"` to `host/eyepiece-pc/crates/eyepiece-pc/Cargo.toml`.
-- Extend `InstallRequest` with `signature: String` (hex of the 64-byte
-  signature over the bundle's sha256 hex, lowercased).
-- Bake in a placeholder PEM public key as a module constant with a
-  clear comment that it must be replaced before any release.
-  Alternative: read the key from `EYEPIECE_RELEASE_PUBKEY` env var at
-  startup and refuse installs if unset.
-- Verify the signature on the sha256 hex AFTER the stream finishes and
-  the computed hash matches the declared one. Fail closed on any
-  verify error: delete the staged file, return error.
-- Unit tests for: signature too short, wrong length, wrong signer,
-  valid signature.
+### A. ed25519 signature verification in `marketplace_install` — **DONE**
+Landed. Key is read from `EYEPIECE_RELEASE_PUBKEY` (hex 32 bytes);
+unset falls back to sha256-only with a warning. Signature is over the
+lowercased sha256 hex string. Fail-closed on key-set+no-sig and on any
+verify error; tempfile is deleted on failure before the atomic rename.
+15 unit tests (parse, env loader, all four state combinations, wrong
+signer, wrong message, bad hex sig).
 
 ### B. Updater `download` endpoint
 - Mirror the marketplace pattern: HTTPS + sha256 verify to a staging
