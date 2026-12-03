@@ -93,15 +93,17 @@ handoff is still a separate pass.
 - Doc only; no API surface change. The actual API lands when
   `camera_probe` output identifies the Real View pipeline.
 
-### E. `font_engine` LD_PRELOAD interposer scaffold
-- New file `mods/font_engine/interposer/interposer.c`, built as a
-  separate `.so` under the mod's build.bins. For now just exports a
-  placeholder function with the signature we expect the atlas lookup
-  to have (TBD by `font_probe`). Guard with a feature flag
-  `"interposer": false` in config so it's off by default.
-- The scaffold writes a log line with the mapped atlas pointer from
-  `fe_current_atlas()` whenever it's called. Pure instrumentation
-  until the real function is identified.
+### E. `font_engine` LD_PRELOAD interposer scaffold — **DONE**
+Landed. `mods/font_engine/interposer/interposer.c` ships the override
+shape as part of the mod's preload .so: a placeholder function
+`fe_placeholder_glyph_lookup(face, glyph_id, *out_size)` with
+`dlsym(RTLD_NEXT)` fallthrough, an atomic `g_enabled` toggle, and a
+read through the existing `fe_current_atlas()`. A new `interposer`
+config key (bool, default false) is declared in `mod.json`; activation
+is renaming the placeholder symbol to the real DJI function (TBD by
+`font_probe`) and wiring the config read in `font_engine.c`'s
+`reload()`. Compiles clean with host clang; tg build was not run
+locally because this host has no NDK — CI covers it.
 
 ### F. `tgd commit/finalize` for marketplace (harder)
 - Check whether `host/eyepiece-pc/crates/eyepiece-pc/src/goggles.rs`

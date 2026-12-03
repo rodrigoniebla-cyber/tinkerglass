@@ -17,8 +17,9 @@
   ],
   "build": {
     "preload": {
-      "src": ["font_engine.c"],
-      "cflags": ["-U_FORTIFY_SOURCE"]
+      "src": ["font_engine.c", "interposer/interposer.c"],
+      "cflags": ["-U_FORTIFY_SOURCE"],
+      "libs": ["dl"]
     },
     "bins": {
       "font_probe": {
@@ -32,6 +33,11 @@
       "label": "Font",
       "default": "stock",
       "options": ["stock", "mono", "sans", "classic"]
+    },
+    "interposer": {
+      "type": "bool",
+      "label": "Enable glyph interposer (experimental, inert until font_probe lands)",
+      "default": false
     }
   },
   "data": {
