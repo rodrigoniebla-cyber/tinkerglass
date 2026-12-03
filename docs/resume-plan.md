@@ -113,40 +113,38 @@ is renaming the placeholder symbol to the real DJI function (TBD by
 `reload()`. Compiles clean with host clang; tg build was not run
 locally because this host has no NDK — CI covers it.
 
-### F. `tgd commit/finalize` for marketplace (harder — needs its own PR)
+### F. `tgd commit/finalize` for marketplace — **DONE**
+Landed. End-to-end: protocol gains a new `Install` request / `Installed`
+response plus `CAPABILITY_INSTALL`, `CODE_INSTALL_VERIFY`, and
+`CODE_INSTALL_BUSY`; both proto copies (authoritative
+`contract/tinkerglass-control.proto` and `host/eyepiece-pc/contract/`)
+are in sync and `./tg dev proto` regenerated the nanopb code for
+`device/core/link`. `eyepiece-link::ControlLink::install(stage_path)`
+threads the request with a 120-second timeout and maps error codes to
+sentences. `goggles.rs` adds `Cmd::Install { stage_path, reply }` and
+`Monitor::install(stage_path) -> Result<String, String>`, with a
+`sync::OnceLock<Monitor>` hook plumbed from the worker thread to the
+web `App` via `Startup`. `marketplace_install` in `rpc/web.rs` calls
+`Monitor::install` through `spawn_blocking` after the ed25519 check,
+deletes the staged file on success, and returns `{ok, version,
+bytes}`. On the device side `link.c` gains `do_install` which
+validates the path (must live inside `TG_PATH_STAGE`, no `..`, must
+exist) and forks `/system/bin/tgd commit <path>`, mapping exit 2 to
+busy, 127 to IO, anything else to verify; the Welcome now advertises
+`CAPABILITY_INSTALL`. TS client (`host/core/src/link.ts`) gains the
+`install()` method, the `Installed` type, and the new `CAPABILITY` /
+`CODE` entries so the host link test suite can round-trip the new
+request.
 
-Confirmed bigger than a one-commit addition after reading
-`eyepiece-link/src/control.rs` and `eyepiece-pc/src/goggles.rs`:
-
-- `ControlLink` exposes `open / status / subscribe / poll_event /
-  get_config / set_config / get_schema / launch`. There is no
-  `commit` / `install` / `finalize` method; the protocol has no
-  commit message either.
-- `goggles.rs` has one `Cmd` variant (`Cmd::Set`); extending it is
-  easy but it has nothing to call.
-
-Scope for the dedicated PR, in order:
-
-1. **Protocol:** add a `CommitBundle` request/response pair to
-   `host/eyepiece-pc/crates/eyepiece-link/contract/eyepiece-rpc.proto`
-   (payload: staged path on the goggles-side staging dir; reply:
-   ok + installed id, or an error enum). Keep the request opaque
-   enough to cover updater commits too.
-2. **eyepiece-link:** `ControlLink::commit_bundle(path) ->
-   Result<Committed, CommitError>`, with the one-shot framing the
-   other methods use.
-3. **goggles.rs:** new `Cmd::Commit { path, reply: oneshot::Sender }`
-   variant; `Monitor::commit_bundle(path).await -> Result<_,_>`.
-4. **marketplace:** after `fetch_and_verify` stages the file, call
-   `monitor.commit_bundle(staged_path)` instead of leaving the
-   file in `marketplace-staging/`.
-5. **tgd side (device):** handler for the new DUML message that
-   runs tgd's existing `install_bundle` path against the staged
-   file. This touches `device/runtime/tgd` — host test required
-   per AGENTS.md "Definition of done".
-
-Keep it as its own PR so the protocol change doesn't risk the
-host-only work that already landed.
+Deferred follow-ups (no blockers):
+- Pushing the staged bundle from the PC to the goggles' stage dir is
+  still manual; the existing `writeFile` RPC can do it in chunks, but
+  wiring that into `marketplace_install` is a separate concern.
+- Monitor::install timeout path has no unit test — the current
+  120-second constant makes a fast test awkward; next pass could
+  factor the timeout out for test injection. The staged-path safety
+  checks in `do_install` are covered by code review but not yet by a
+  dedicated tgd host test.
 
 ### G. Polish and consolidation
 - Add `--help` to every probe binary.

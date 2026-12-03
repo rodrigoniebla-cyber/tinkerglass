@@ -54,6 +54,9 @@ struct App {
     next_client: Arc<AtomicU64>,
     picking: Arc<AtomicBool>,
     shutdown: Arc<Notify>,
+    /// The worker fills this in after it spawns the goggles Monitor. install handlers read
+    /// through it so they don't need a reference to the worker thread.
+    goggles: Arc<std::sync::OnceLock<crate::goggles::Monitor>>,
 }
 
 enum ClientInput {
@@ -585,18 +588,64 @@ async fn marketplace_install(State(app): State<App>, headers: HeaderMap, body: S
             );
         }
     };
-    match crate::marketplace::download_and_verify(&req, &staging_dir).await {
-        Ok(r) => no_store_json(
+    let staged = match crate::marketplace::download_and_verify(&req, &staging_dir).await {
+        Ok(r) => r,
+        Err(e) => {
+            return no_store_json(
+                StatusCode::OK,
+                serde_json::json!({ "ok": false, "error": e }),
+            );
+        }
+    };
+    // Hand the staged bundle to tgd via the ControlLink. If the goggles aren't up yet (the
+    // worker hasn't spawned the Monitor, or the link is down), return ok=false and leave the
+    // staged file in place for a retry.
+    let Some(goggles) = app.goggles.get().cloned() else {
+        return no_store_json(
             StatusCode::OK,
             serde_json::json!({
-                "ok": true,
-                "path": r.path.to_string_lossy(),
-                "bytes": r.bytes,
+                "ok": false,
+                "error": "goggles monitor not yet ready; try again in a moment",
+                "path": staged.path.to_string_lossy(),
+                "bytes": staged.bytes,
+            }),
+        );
+    };
+    let stage_path = staged.path.to_string_lossy().into_owned();
+    let bytes = staged.bytes;
+    let staged_path = staged.path.clone();
+    let install = tokio::task::spawn_blocking(move || goggles.install(stage_path)).await;
+    match install {
+        Ok(Ok(version)) => {
+            // tgd owns the installed copy now; drop the staged tempfile so marketplace-staging
+            // doesn't accumulate. Failure to delete isn't fatal — the next install prunes it.
+            let _ = tokio::fs::remove_file(&staged_path).await;
+            no_store_json(
+                StatusCode::OK,
+                serde_json::json!({
+                    "ok": true,
+                    "version": version,
+                    "bytes": bytes,
+                }),
+            )
+        }
+        Ok(Err(e)) => no_store_json(
+            StatusCode::OK,
+            serde_json::json!({
+                "ok": false,
+                "error": e,
+                "path": staged.path.to_string_lossy(),
+                "bytes": bytes,
             }),
         ),
         Err(e) => no_store_json(
             StatusCode::OK,
-            serde_json::json!({ "ok": false, "error": e }),
+            serde_json::json!({
+                "ok": false,
+                "error": format!("install task panicked: {e}"),
+                "path": staged.path.to_string_lossy(),
+                "bytes": bytes,
+            }),
         ),
     }
 }
@@ -927,7 +976,11 @@ fn broadcast_event(
     let _ = events.send(event);
 }
 
-pub(super) fn run(startup: Startup, options: WebOptions) -> Result<(), WebError> {
+pub(super) fn run(
+    startup: Startup,
+    options: WebOptions,
+    goggles_hook: Arc<std::sync::OnceLock<crate::goggles::Monitor>>,
+) -> Result<(), WebError> {
     let port = configured_port()?;
     let url = format!("http://127.0.0.1:{port}/");
     let mut random = [0u8; 32];
@@ -1027,6 +1080,7 @@ pub(super) fn run(startup: Startup, options: WebOptions) -> Result<(), WebError>
         next_client: Arc::new(AtomicU64::new(1)),
         picking: Arc::new(AtomicBool::new(false)),
         shutdown: shutdown.clone(),
+        goggles: goggles_hook,
     };
     let router = Router::new()
         .route("/api/session", get(session))

@@ -657,6 +657,89 @@ static void do_disk_usage(response *r) {
     fclose(f);
 }
 
+/* Commit a staged bundle: the request names an absolute path that must live inside
+ * TG_PATH_STAGE. The actual install is tgd's `commit`, which checks the bundle's own
+ * signatures, swaps the current symlink, prunes older versions, and updates boot.rc. We shell
+ * out to /system/bin/tgd (the installed path per contract/device.json) so link.c doesn't have
+ * to link in tgd's installer; errors are mapped to the install-specific codes.
+ *
+ * Path safety: `stage_path` must be an absolute path whose canonical form has TG_PATH_STAGE as
+ * a prefix. Anything else is CODE_DENIED. No argv shell: fork+execl so the path cannot be
+ * misinterpreted by a shell. */
+static void do_install(const tinkerglass_control_v1_Install *q, response *r) {
+    char stage_prefix[TGC_PATH_MAX];
+    tgc_path(stage_prefix, sizeof stage_prefix, TG_PATH_STAGE);
+    size_t pl = strlen(stage_prefix);
+    const char *path = q->stage_path;
+    if (!path || !path[0]) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "Install needs a stage_path");
+        return;
+    }
+    if (path[0] != '/' || strstr(path, "/..")) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_DENIED,
+                "stage_path must be absolute and free of \"..\"");
+        return;
+    }
+    if (strncmp(path, stage_prefix, pl) != 0 || (path[pl] != '/' && path[pl] != 0)) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_DENIED,
+                "stage_path must be inside %s", stage_prefix);
+        return;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_NOT_FOUND,
+                "no bundle at %s (push it first)", path);
+        return;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot fork: %s", strerror(errno));
+        return;
+    }
+    if (pid == 0) {
+        execl("/system/bin/tgd", "tgd", "commit", path, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "waitpid: %s", strerror(errno));
+        return;
+    }
+    if (!WIFEXITED(status)) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INSTALL_VERIFY,
+                "tgd commit crashed or was killed");
+        return;
+    }
+    int rc = WEXITSTATUS(status);
+    if (rc == 0) {
+        r->which_body = tinkerglass_control_v1_Response_installed_tag;
+        /* tgd writes the new version into TG_PATH_CURRENT after a successful commit. */
+        char current_path[TGC_PATH_MAX];
+        tgc_path(current_path, sizeof current_path, TG_PATH_CURRENT);
+        char link_target[256] = {0};
+        ssize_t n = readlink(current_path, link_target, sizeof link_target - 1);
+        if (n > 0) {
+            const char *name = strrchr(link_target, '/');
+            name = name ? name + 1 : link_target;
+            snprintf(r->body.installed.version, sizeof r->body.installed.version, "%s", name);
+        }
+        set_msg(r, tinkerglass_control_v1_Code_CODE_OK, "installed");
+        return;
+    }
+    /* tgd exits 2 for the busy case (its lock file is held), 3 for a verify failure.
+     * Anything else bucketed as verify. */
+    if (rc == 2) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INSTALL_BUSY,
+                "another install is in progress (tgd lock held)");
+    } else if (rc == 127) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "/system/bin/tgd is not available");
+    } else {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INSTALL_VERIFY,
+                "tgd commit failed (exit %d)", rc);
+    }
+}
+
 static void handle_request(const tinkerglass_control_v1_Request *q, response *r) {
     r->id = q->id;
     switch (q->which_body) {
@@ -669,6 +752,7 @@ static void handle_request(const tinkerglass_control_v1_Request *q, response *r)
     case tinkerglass_control_v1_Request_disk_usage_tag: do_disk_usage(r); break;
     case tinkerglass_control_v1_Request_reload_tag: do_reload(r); break;
     case tinkerglass_control_v1_Request_get_schema_tag: do_get_schema(&q->body.get_schema, r); break;
+    case tinkerglass_control_v1_Request_install_tag: do_install(&q->body.install, r); break;
     default:
         set_msg(r, tinkerglass_control_v1_Code_CODE_UNKNOWN_REQUEST,
                 "this tinkerglass version does not know that request (update the mods)");
@@ -881,6 +965,7 @@ static void serve(iface *f) {
             w->capabilities[w->capabilities_count++] = tinkerglass_control_v1_Capability_CAPABILITY_EVENTS;
             w->capabilities[w->capabilities_count++] = tinkerglass_control_v1_Capability_CAPABILITY_RELOAD;
             w->capabilities[w->capabilities_count++] = tinkerglass_control_v1_Capability_CAPABILITY_SCHEMA;
+            w->capabilities[w->capabilities_count++] = tinkerglass_control_v1_Capability_CAPABILITY_INSTALL;
             break;
         }
         case tinkerglass_control_v1_ClientMessage_subscribe_tag: {

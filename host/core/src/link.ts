@@ -15,10 +15,10 @@ export const PAYLOAD_MAX = contract.limits.link_payload_max;
 export const PROTOCOL = 1;                // Protocol.PROTOCOL_V1
 
 export const ROLE = { WEB_APP: 1, PC_APP: 2, CLI: 3 } as const;
-export const CAPABILITY = { LAUNCH: 1, STATUS: 2, CONFIG: 3, FILES: 4, EVENTS: 5, RELOAD: 6, SCHEMA: 7 } as const;
+export const CAPABILITY = { LAUNCH: 1, STATUS: 2, CONFIG: 3, FILES: 4, EVENTS: 5, RELOAD: 6, SCHEMA: 7, INSTALL: 8 } as const;
 export const CODE = {
   OK: 0, UNKNOWN_REQUEST: 1, INVALID: 2, NOT_INSTALLED: 3, NO_UI: 4, ALREADY_RUNNING: 5, FAILED: 6, TIMEOUT: 7,
-  DENIED: 8, NOT_FOUND: 9, IO: 10,
+  DENIED: 8, NOT_FOUND: 9, IO: 10, INSTALL_VERIFY: 11, INSTALL_BUSY: 12,
 } as const;
 export const TOPIC = { STATUS: 1, CONFIG: 2 } as const;
 /** bytes per ReadFile/WriteFile piece (the server's limit) */
@@ -110,6 +110,8 @@ export interface SchemaField {
 export interface ModSchema { mod: string; name: string; fields: SchemaField[] }
 export interface ConfigSet { values: Record<string, string>; reloadNeeded: boolean; reloading: boolean }
 export interface FileData { exists: boolean; size: number; offset: number; data: Uint8Array }
+export interface Installed { version: string }
+
 export interface Response {
   id: number; code: number; message: string;
   launch?: { pid: number; ready: boolean };
@@ -120,6 +122,7 @@ export interface Response {
   written?: { size: number };
   df?: string;
   schema?: ModSchema;
+  installed?: Installed;
 }
 export type LinkEvent = { type: "status" } | { type: "config"; mod: string } | { type: "closing"; reason: string };
 export type ServerMessage = { type: "welcome"; welcome: Welcome } | { type: "response"; response: Response }
@@ -164,6 +167,9 @@ export const encode = {
   },
   getSchema(id: number, mod: string): Uint8Array {
     return request(id, 10, new Writer().string(1, mod));
+  },
+  install(id: number, stagePath: string): Uint8Array {
+    return request(id, 11, new Writer().string(1, stagePath));
   },
   subscribe(topics: number[]): Uint8Array {
     const m = new Writer();
@@ -325,6 +331,10 @@ export function decode(b: Uint8Array): ServerMessage {
           r.df = "";
           for (const g of fields(sub(f.value))) if (g.field === 1) r.df = text(g.value);
         } else if (f.field === 11) r.schema = decodeSchema(sub(f.value));
+        else if (f.field === 12) {
+          r.installed = { version: "" };
+          for (const g of fields(sub(f.value))) if (g.field === 1) r.installed.version = text(g.value);
+        }
       }
       return { type: "response", response: r };
     }
@@ -570,6 +580,12 @@ export class ControlLink {
   /** Reload the goggles' UI with the mods (as a changed setting that is not live needs). */
   async reload() {
     await this.ok((id) => encode.reload(id), "the reload");
+  }
+
+  /** Commit a bundle already staged inside tgd's staging dir; resolves with the new current version. */
+  async install(stagePath: string): Promise<Installed> {
+    const r = await this.ok((id) => encode.install(id, stagePath), `installing ${stagePath}`, 120_000);
+    return r.installed ?? { version: "" };
   }
 
   /** Start an app as a menu tap does; resolves with its pid once it reported ready. */

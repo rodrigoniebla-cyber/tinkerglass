@@ -267,6 +267,33 @@ impl ControlLink {
         })
     }
 
+    /// Commit a bundle already staged on the goggles' filesystem. `stage_path` must be inside
+    /// tgd's staging directory; the goggles check the path and the bundle's signatures and
+    /// answer with the new current version id, or an error.
+    ///
+    /// Blocks up to two minutes: tgd's commit has to verify, swap the current symlink, prune
+    /// older versions, and update the init .rc, any of which can take noticeable time.
+    pub fn install(&mut self, stage_path: &str) -> Result<pb::Installed, String> {
+        if !self.can(pb::Capability::Install) {
+            return Err("this goggles build has no install capability".into());
+        }
+        let r = self.request(
+            pb::request::Body::Install(pb::Install { stage_path: stage_path.into() }),
+            Duration::from_secs(120),
+        )?;
+        let code = pb::Code::try_from(r.code).unwrap_or(pb::Code::Failed);
+        match code {
+            pb::Code::Ok => match r.body {
+                Some(pb::response::Body::Installed(i)) => Ok(i),
+                _ => Err("install: server answered OK with no body".into()),
+            },
+            pb::Code::InstallVerify => Err(format!("install verification failed: {}", r.message)),
+            pb::Code::InstallBusy => Err(format!("install busy: {}", r.message)),
+            pb::Code::Denied => Err(format!("install denied: {}", r.message)),
+            _ => Err(format!("install: {code:?} {}", r.message)),
+        }
+    }
+
     pub fn status(&mut self) -> Result<pb::Status, String> {
         let r = self.request(pb::request::Body::Status(pb::GetStatus {}), Duration::from_secs(8))?;
         match r.body {

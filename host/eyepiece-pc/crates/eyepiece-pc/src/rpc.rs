@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1064,11 +1064,19 @@ struct Startup {
     args: Args,
     overrides: std::collections::HashSet<String>,
     start: bool,
+    /// Filled by the worker once the goggles Monitor is spawned; cloned into the web App so
+    /// install handlers can call Monitor::install without reaching into the worker.
+    goggles_hook: Arc<OnceLock<crate::goggles::Monitor>>,
 }
 
 /// Serve the web UI on loopback until Ctrl-C, Quit (tray), `q` (stdin) or a worker failure.
 pub fn run_web(args: Args, overrides: std::collections::HashSet<String>, options: WebOptions) -> Result<(), WebError> {
-    web::run(Startup { args, overrides, start: options.start }, options)
+    let goggles_hook = Arc::new(OnceLock::new());
+    web::run(
+        Startup { args, overrides, start: options.start, goggles_hook: goggles_hook.clone() },
+        options,
+        goggles_hook,
+    )
 }
 
 /// Where the web UI keeps its settings (the platform's config directory).
@@ -1085,6 +1093,7 @@ fn run_worker(
     let schema = schema()?;
     let path = settings_path()?;
     let mut saved = load(&path, &schema)?;
+    let goggles_hook = startup.as_ref().map(|s| s.goggles_hook.clone());
     if let Some(startup) = startup {
         let changed = apply_cli_overrides(&mut saved, startup.args, startup.overrides, &schema)?;
         if changed || (startup.start && !saved.desired_running) {
@@ -1104,6 +1113,11 @@ fn run_worker(
             let _ = emit(&tx, "", event);
         })
     };
+    // Publish the Monitor so the web App's install handler can reach it; set() only succeeds
+    // the first time, which is what we want.
+    if let Some(hook) = goggles_hook {
+        let _ = hook.set(goggles.clone());
+    }
     let mut phase = "idle";
     let mut connected = false;
     let mut session: Option<Session> = None;

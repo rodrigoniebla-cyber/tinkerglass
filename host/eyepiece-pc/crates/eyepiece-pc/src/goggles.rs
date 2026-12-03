@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 enum Cmd {
     Set { module: String, key: String, value: String },
+    Install { stage_path: String, reply: Sender<Result<String, String>> },
 }
 
 /// The monitor: its last report and a way to change a setting.
@@ -47,6 +48,20 @@ impl Monitor {
     /// Change one setting; the new state follows as a report.
     pub fn set(&self, module: String, key: String, value: String) {
         let _ = self.tx.send(Cmd::Set { module, key, value });
+    }
+
+    /// Commit a staged bundle via the control link. Blocks up to two minutes waiting for the
+    /// goggles' answer; returns the installed version id, or an error sentence.
+    pub fn install(&self, stage_path: String) -> Result<String, String> {
+        let (tx, rx) = mpsc::channel();
+        self.tx
+            .send(Cmd::Install { stage_path, reply: tx })
+            .map_err(|_| "goggles monitor has stopped".to_string())?;
+        match rx.recv_timeout(Duration::from_secs(120)) {
+            Ok(r) => r,
+            Err(RecvTimeoutError::Timeout) => Err("install did not finish in 120s".into()),
+            Err(RecvTimeoutError::Disconnected) => Err("goggles monitor dropped the install reply".into()),
+        }
     }
 }
 
@@ -142,6 +157,9 @@ fn run(
             if lock().is_none() {
                 match rx.recv_timeout(Duration::from_secs(2)) {
                     Ok(Cmd::Set { .. }) => report(Err("the goggles are not connected over the control link".into())),
+                    Ok(Cmd::Install { reply, .. }) => {
+                        let _ = reply.send(Err("the goggles are not connected over the control link".into()));
+                    }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
@@ -159,6 +177,21 @@ fn run(
                         Some(Ok(_)) => changed = true,
                         Some(Err(e)) => report(Err(format!("the goggles did not take {module} {key}: {e}"))),
                         None => {}
+                    }
+                }
+                Ok(Cmd::Install { stage_path, reply }) => {
+                    let r = lock().as_mut().map(|l| l.install(&stage_path));
+                    match r {
+                        Some(Ok(installed)) => {
+                            changed = true;
+                            let _ = reply.send(Ok(installed.version));
+                        }
+                        Some(Err(e)) => {
+                            let _ = reply.send(Err(e));
+                        }
+                        None => {
+                            let _ = reply.send(Err("the goggles are not connected over the control link".into()));
+                        }
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
