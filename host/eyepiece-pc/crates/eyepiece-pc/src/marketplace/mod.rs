@@ -141,15 +141,41 @@ pub async fn download_and_verify(
         expected_size: req.expected_size,
     };
     let staged = download::fetch_and_verify(&download_req, staging_dir, &final_name).await?;
+    finalize_signature(expected_hex, req.signature.as_deref(), staged).await
+}
 
+/// Test seam: allows plain http:// so integration tests can hit an
+/// in-process server bound to 127.0.0.1. Production callers must go through
+/// `download_and_verify`.
+#[cfg(test)]
+pub(crate) async fn download_and_verify_allowing_http(
+    req: &InstallRequest,
+    staging_dir: &Path,
+) -> Result<InstallResult, String> {
+    let expected_hex = req.sha256.to_ascii_lowercase();
+    let final_name = format!("{expected_hex}.zip");
+    let download_req = VerifiedDownload {
+        url: req.url.clone(),
+        sha256: req.sha256.clone(),
+        expected_size: req.expected_size,
+    };
+    let staged =
+        download::fetch_and_verify_allowing_http(&download_req, staging_dir, &final_name).await?;
+    finalize_signature(expected_hex, req.signature.as_deref(), staged).await
+}
+
+async fn finalize_signature(
+    expected_hex: String,
+    sig: Option<&str>,
+    staged: crate::download::StagedFile,
+) -> Result<InstallResult, String> {
     // Signature check runs after the shared helper has already verified
     // sha256 and placed the final file. A failing sig deletes the staged
     // file before returning.
-    if let Err(e) = check_signature(&expected_hex, req.signature.as_deref()) {
+    if let Err(e) = check_signature(&expected_hex, sig) {
         let _ = fs::remove_file(&staged.path).await;
         return Err(e);
     }
-
     Ok(InstallResult { path: staged.path, bytes: staged.bytes })
 }
 

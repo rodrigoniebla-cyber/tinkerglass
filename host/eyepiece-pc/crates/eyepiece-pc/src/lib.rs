@@ -15,6 +15,9 @@ pub mod updater;
 #[cfg(feature = "tray")]
 mod tray;
 
+#[cfg(test)]
+mod integration_tests;
+
 pub use session::{run, Config, Control, Events, SourceKind};
 pub use eyepiece_av as av;
 pub use eyepiece_capture as capture;

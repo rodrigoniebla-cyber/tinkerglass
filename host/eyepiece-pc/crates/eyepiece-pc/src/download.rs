@@ -51,14 +51,23 @@ pub struct StagedFile {
 /// Validate URL, sha256 and size without touching the network. Returns the
 /// normalized lowercase sha256 hex on success.
 pub fn validate(d: &VerifiedDownload) -> Result<String, String> {
+    validate_impl(d, false)
+}
+
+fn validate_impl(d: &VerifiedDownload, allow_http: bool) -> Result<String, String> {
     let url = d.url.trim();
     if url.is_empty() {
         return Err("url is empty".into());
     }
-    if !url.starts_with("https://") {
+    let after_scheme = if let Some(rest) = url.strip_prefix("https://") {
+        rest
+    } else if allow_http {
+        url.strip_prefix("http://")
+            .ok_or_else(|| "url must be http(s)://".to_string())?
+    } else {
         return Err("url must be https://".into());
-    }
-    if url[8..].contains('@') {
+    };
+    if after_scheme.contains('@') {
         return Err("url must not carry embedded credentials".into());
     }
     if d.sha256.len() != 64 {
@@ -113,7 +122,28 @@ pub async fn fetch_and_verify(
     staging_dir: &Path,
     final_name: &str,
 ) -> Result<StagedFile, String> {
-    let expected_hex = validate(d)?;
+    fetch_and_verify_impl(d, staging_dir, final_name, false).await
+}
+
+/// Test seam: allows plain http:// URLs so integration tests can hit an
+/// in-process server bound to 127.0.0.1. Production callers must go through
+/// `fetch_and_verify`, which gates the client on `https_only(true)`.
+#[cfg(test)]
+pub(crate) async fn fetch_and_verify_allowing_http(
+    d: &VerifiedDownload,
+    staging_dir: &Path,
+    final_name: &str,
+) -> Result<StagedFile, String> {
+    fetch_and_verify_impl(d, staging_dir, final_name, true).await
+}
+
+async fn fetch_and_verify_impl(
+    d: &VerifiedDownload,
+    staging_dir: &Path,
+    final_name: &str,
+    allow_http: bool,
+) -> Result<StagedFile, String> {
+    let expected_hex = validate_impl(d, allow_http)?;
     check_final_name(final_name)?;
     let cap = stream_cap(d.expected_size);
 
@@ -125,7 +155,7 @@ pub async fn fetch_and_verify(
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .user_agent(user_agent)
-        .https_only(true)
+        .https_only(!allow_http)
         .build()
         .map_err(|e| format!("http client build: {e}"))?;
 

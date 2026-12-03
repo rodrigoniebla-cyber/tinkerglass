@@ -75,13 +75,21 @@ top of the shared helper and exposes `download_update`. The POST
 `<settings_parent>/updater-staging/`. Platform-specific installer
 handoff is still a separate pass.
 
-### C. Host integration tests for updater/marketplace
-- Add an in-process `hyper` or `axum` test server to the Rust tests
-  (dev-dep). Serve a known payload, verify a happy-path
-  download+hash. Cover: 404 for updater, size-cap enforcement,
-  mid-stream disconnect cleanup.
-- These are the first real network tests in the eyepiece-pc crate —
-  tread carefully with port allocation (bind 0, read the port).
+### C. Host integration tests for updater/marketplace — **DONE**
+Landed. An in-process axum test server (axum is already a crate dep, so no
+new dev-deps) bound to `127.0.0.1:0` exercises `fetch_and_verify` and
+`marketplace::download_and_verify` end-to-end through their real reqwest
++ sha256 + ed25519 paths. A `#[cfg(test)]` seam
+(`fetch_and_verify_allowing_http`, `download_and_verify_allowing_http`)
+disables the `https_only` gate so tests can hit `http://127.0.0.1:<port>/`
+without a self-signed cert. Seven tests: happy path, 404 (tempfile
+cleaned up), size-cap trip via `expected_size` (tempfile cleaned up),
+mid-stream disconnect (tempfile cleaned up), sha256 mismatch (final
+file absent, tempfile deleted), ed25519 happy-path end-to-end for the
+marketplace, and ed25519 wrong-signer rejection (staged bundle deleted).
+Lives in `src/integration_tests.rs`. `cargo test --lib` on this macOS
+fails to link from a pre-existing ScreenCaptureKit SDK mismatch; CI
+Linux runs it.
 
 ### D. `core.display::compose_overlay` design doc (prose only)
 - `docs/compose-overlay.md`: lay out the three options for how
