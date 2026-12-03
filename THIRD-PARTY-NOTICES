@@ -1,5 +1,6 @@
 tinkerglass bundles the following third-party packages (web build) and fonts
-(goggles UI, pre-rendered from the TTFs in device/lib/ui/font).
+(goggles UI, pre-rendered from the TTFs in device/lib/ui/font) and OSD font art
+(mods).
 Their licenses are reproduced below, as required.
 
 ===================================================================
@@ -333,7 +334,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ===================================================================
-Atkinson Hyperlegible 1.006 (fonts, device/lib/ui/font)
+Atkinson Hyperlegible 1.006 (fonts, device/lib/ui/font; mods/osd_fonts)
 ===================================================================
 Copyright 2020 Braille Institute of America, Inc.
 
@@ -451,3 +452,23 @@ redistribute it freely, subject to the following restrictions:
 
 3. This notice may not be removed or altered from any source 
    distribution.
+
+===================================================================
+INAV digital OSD font set (mods/osd_fonts)
+===================================================================
+From iNavFlight/inav-configurator, resources/osd, commit
+95504dcea167685e2f9adb08f5f17d6ff1a7462f, converted into the goggles' atlas
+format. https://github.com/iNavFlight/inav-configurator
+
+GNU General Public License v3.0. The full text is in
+mods/osd_fonts/LICENSE-GPL3.txt and is installed with the mod.
+
+===================================================================
+Betaflight OSD fonts (mods/osd_fonts)
+===================================================================
+From betaflight/betaflight-configurator, resources/osd/1, commit
+6217355e08dec272de5c2fae43bae7427ca78377, converted into the goggles' atlas
+format. https://github.com/betaflight/betaflight-configurator
+
+GNU General Public License v3.0. The full text is in
+mods/osd_fonts/LICENSE-GPL3.txt and is installed with the mod.

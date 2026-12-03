@@ -175,8 +175,8 @@ export async function build(
   checkBootRc(readFileSync(join(root, "device/runtime/boot/boot.rc"), "utf8"));
   copyFileSync(join(root, "device/runtime/boot/boot.rc"), join(stage, rcRel));
   files.set(rcRel, { local: join(stage, rcRel), mode: "0644", label: "file" });
-  // UI toolkit fonts (device/lib/ui, pre-rendered atlases), next to the runtime
-  for (const f of readdirSync(join(root, "device/lib/ui/font")).filter((n) => n.endsWith(".tgf")).sort()) {
+  // UI toolkit fonts (device/lib/ui, pre-rendered atlases), next to the runtime, with their licence
+  for (const f of readdirSync(join(root, "device/lib/ui/font")).filter((n) => n.endsWith(".tgf") || n === "OFL.txt").sort()) {
     const rel = `${device.files.ui_fonts}/${f}`;
     mkdirSync(dirname(join(stage, rel)), { recursive: true });
     copyFileSync(join(root, "device/lib/ui/font", f), join(stage, rel));

@@ -50,28 +50,34 @@ rasterised into a text layer here (the goggles cannot rasterise a font) and uplo
 
 ### Building an atlas
 
-The art comes from the two configurators (both GPL-3.0), fetched once:
+The art comes from the two configurators (both GPL-3.0). Fetch them once, at the commits the
+files in `assets/` are built from:
 
 ```sh
-git clone --depth 1 --filter=blob:none --sparse https://github.com/iNavFlight/inav-configurator
-git -C inav-configurator sparse-checkout set resources/osd
-curl -LO https://raw.githubusercontent.com/betaflight/betaflight-configurator/master/resources/osd/1/betaflight.mcm
+for r in iNavFlight/inav-configurator:95504dcea167685e2f9adb08f5f17d6ff1a7462f \
+         betaflight/betaflight-configurator:6217355e08dec272de5c2fae43bae7427ca78377; do
+  dir=$(basename ${r%:*})
+  git clone --filter=blob:none --sparse https://github.com/${r%:*}
+  git -C $dir sparse-checkout set resources/osd
+  git -C $dir checkout ${r#*:}
+done
 ```
 
 ```sh
 INAV=inav-configurator/resources/osd/digital/default
+BF=betaflight-configurator/resources/osd/1
 
 python3 mods/osd_fonts/gen_dpf.py --inav $INAV --layer text  --out mods/osd_fonts/assets/text-inav.dpf
 python3 mods/osd_fonts/gen_dpf.py --inav $INAV --layer icons --out mods/osd_fonts/assets/icons-inav.dpf
-python3 mods/osd_fonts/gen_dpf.py --bf betaflight.mcm --layer icons --out mods/osd_fonts/assets/icons-betaflight.dpf
+python3 mods/osd_fonts/gen_dpf.py --bf $BF/betaflight.mcm --layer icons --out mods/osd_fonts/assets/icons-betaflight.dpf
 for f in betaflight clarity default bold digital large vision; do
-  python3 mods/osd_fonts/gen_dpf.py --bf $f.mcm --layer text --out mods/osd_fonts/assets/text-$f.dpf
+  python3 mods/osd_fonts/gen_dpf.py --bf $BF/$f.mcm --layer text --out mods/osd_fonts/assets/text-$f.dpf
 done
 python3 mods/osd_fonts/gen_dpf.py --inav $INAV --layer text \
-    --ttf ../../device/lib/ui/font/AtkinsonHyperlegible-Regular.ttf \
+    --ttf device/lib/ui/font/AtkinsonHyperlegible-Regular.ttf \
     --out mods/osd_fonts/assets/text-atkinson.dpf
 
-python3 mods/osd_fonts/test_dpf.py assets/*.dpf    # parses like the mod, decodes every sheet
+python3 mods/osd_fonts/test_dpf.py mods/osd_fonts/assets/*.dpf    # parses like the mod, decodes every sheet
 ```
 
 `--layer text` writes a **sparse** layer: only the four rows that hold codes 0x20–0x5F, and only
@@ -93,7 +99,7 @@ DJI's own UI stays as it is. Without an aircraft the goggles never ask for an at
 logs `ready: …` and nothing else — and note that when they do ask, they load **both** canvases
 (BFAuto and BFHD) even with a single canvas selected, so a pack has to carry all four sheets.
 
-The bundled art is redistributed under GPL-3.0 (`LICENSE-GPL3.txt`): INAV's character set from
-inav-configurator and Betaflight's from betaflight-configurator, both `resources/osd`.
+Sources, commits and licences of the bundled art: [FONTS.md](FONTS.md). The bundle installs
+that file and the licence texts next to the assets.
 
 SPDX-License-Identifier: AGPL-3.0-or-later
