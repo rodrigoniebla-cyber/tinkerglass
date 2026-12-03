@@ -42,8 +42,9 @@
     <li><a href="/" class:active={isHome}>Home</a></li>
     <li><a href="/install" class:active={path.startsWith("/install")}>Install</a></li>
     <li><a href="/marketplace" class:active={path.startsWith("/marketplace")}>Marketplace</a></li>
+    <li><a href="/send" class:active={path.startsWith("/send")}>Send</a></li>
     <li><a href="/mods" class:active={path.startsWith("/mods")}>Mods</a></li>
-    <li><a href="/settings/update" class:active={path.startsWith("/settings")}>Settings</a></li>
+    <li><a href="/settings" class:active={path.startsWith("/settings")}>Settings</a></li>
     {#if !isHome}
       <li><a href="/" class="workspace-link">Workspace →</a></li>
     {/if}
