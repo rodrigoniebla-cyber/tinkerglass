@@ -8,27 +8,42 @@ them. v0.2 needs the following.
 
 - `/dev/media0` plus `/dev/v4l-subdev{3..23}` and `/dev/video{1..20}` —
   the camera + ISP exposed through the standard Linux media framework.
-- Named subdevs (from `/sys/class/video4linux/*/name`):
-  - `snsr_intf0` — **the sensor interface** (the outward-facing camera).
-  - `pattern_gen1`, `pattern_gen2` — pattern generators.
-  - `mipi_tx`, `vtx` — MIPI/video transmitter paths.
-  - `hum_enc` — appears to be a user-mode encoder bridge.
+- Named subdevs (from `/sys/class/video4linux/*/name`; full list via
+  `./tg dev probe`):
+  - `snsr_intf0`, `snsr_intf1`, `snsr_intf2` — **three** sensor
+    interfaces. Goggles 3 has multiple cameras; the outward-facing
+    Real View is one of these. Still need to probe each with
+    `VIDIOC_SUBDEV_G_FMT` to tell them apart.
+  - `yuv_snsr`, `gracex` — sensor front-ends.
+  - `raw_bin`, `raw_dns`, `raw_writer`, `raw_pix`, `raw_len` — raw ISP
+    stages (binning, denoise, writer).
+  - `b2r`, `r2y`, `ycc`, `yuv_rd` — color-space conversion.
+  - `data_mux0..2` — stream multiplexers (one per sensor).
+  - `pattern_gen0..2` — pattern generators (test cards).
+  - `mipi_tx`, `vtx` — MIPI/video transmitter to the display.
+  - `hum_enc` — user-mode encoder bridge.
   - `vis` — visual/display subdev.
-- Video nodes of interest:
-  - `video1 (vdev<rin>)` — raw input.
-  - `video2 (vdev<yin>)` — Y input.
-  - `video3 (vdev<bout0>)`, `video10 (vdev<cout1>)`, `video15 (vdev<vout0>)`,
-    `video20 (vdev<dout>)` — various output paths.
+- Video nodes (20 total; the threes mirror the three sensors):
+  - `video1 (vdev<rin>)` — raw in.
+  - `video2 (vdev<yin>)` — Y-plane in.
+  - `video3..5 (vdev<bout0..2>)` — bayer-out per sensor.
+  - `video6..8 (vdev<sideband0..2>)` — sideband per sensor.
+  - `video9..11 (vdev<cout0..2>)` — "c" out per sensor.
+  - `video12..14 (vdev<yout0..2>)` — YUV out per sensor (likely the
+    capture node camera_pip wants for Real View).
+  - `video15..16 (vdev<vout0..1>)`, `video17..19 (vdev<hout0..2>)`,
+    `video20 (vdev<dout>)` — display-path outputs.
 - DJI's own binaries: `dji_camera3`, `start_cam.sh`, `cam_dt_cmdline`.
   These own the camera on stock boot. We **must not** fight them — tinkerglass
   runs alongside DJI's UI, not instead of it.
 
 ## What v0.2 needs to work
 
-1. **Identify the Real View sensor.** Probe each `v4l-subdev` with
-   `VIDIOC_SUBDEV_G_FMT` (read-only) and match by resolution + format.
-   The Goggles 3 outward-facing camera is monochrome-ish wide-angle; the
-   drone's air-unit feed comes in on a different path.
+1. **Identify the Real View sensor.** Narrow the three `snsr_intf*` by
+   opening each with `VIDIOC_SUBDEV_G_FMT`. The air-unit feed on the
+   Goggles 3 comes in on the "yin" video pipe (video2); the outward
+   camera is one of `snsr_intf0..2` landing on `yout0..2`. Use
+   `./tg dev probe` first to get the current list.
 2. **Share the frames, don't grab the device.** `dji_camera3` already holds
    the capture. Options:
    - A kernel `/dev/v4l2loopback`-style tap, if present (none found so far).

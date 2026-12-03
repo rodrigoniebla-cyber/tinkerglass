@@ -10,6 +10,7 @@ import { alias, commands, DEV, register, ROOT, type Args, type Out } from "./reg
 import "./web.ts";
 import "./aio.ts";
 import "./marketplace.ts";
+import "./probe.ts";
 
 export function parseArgs(argv: string[]): Args {
   const flags = new Map<string, string | true>();
