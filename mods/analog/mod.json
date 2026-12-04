@@ -1,0 +1,33 @@
+{
+  "schema": 2,
+  "id": "analog",
+  "name": "Analog FPV loader",
+  "version": "0.1.0",
+  "summary": "Load third-party SDR firmware onto the goggles' pigeon chip (installer only; blobs not included).",
+  "description": "Enables an 'analog' variant slot in DJI's SDR variant list by overlaying /system/etc/dji.json with a modded copy that adds a new multi_type_list entry. On enable, bind-mounts the modded JSON over /system/etc/dji.json, writes 'analog' to /cali/sdr/nvram/pigeon_current_type, and restarts dji_sdrs_agent. On full reboot, the pigeon chip would load user-supplied firmware from /vendor/modem_firmware/sparrow2/analog/. User must supply their own encrypted .img files — this mod ships no payload. Highly experimental; see docs/analog-fw-swap.md.",
+  "authors": ["tinkerglass community"],
+  "license": "AGPL-3.0-or-later",
+  "firmware": ["01.00.1600"],
+  "requires": ["core.display"],
+  "default": false,
+  "experimental": true,
+  "capabilities": [
+    "bind-mounts a modded /system/etc/dji.json",
+    "edits /cali/sdr/nvram/pigeon_current_type",
+    "restarts dji_sdrs_agent via its own service prop"
+  ],
+  "build": {
+    "bins": {
+      "analog_overlay": {
+        "src": ["bridge/analog_overlay.c"],
+        "libs": []
+      }
+    }
+  },
+  "assets": ["assets/analog_entry.json"],
+  "menu": [
+    { "label": "Analog FPV: enable",  "subtitle": "Overlay dji.json, switch pigeon variant", "run": "analog_overlay", "args": ["enable"],  "priority": 310 },
+    { "label": "Analog FPV: disable", "subtitle": "Remove overlay, restore wa520",            "run": "analog_overlay", "args": ["disable"], "priority": 311 },
+    { "label": "Analog FPV: status",  "subtitle": "Check current state",                      "run": "analog_overlay", "args": ["status"],  "priority": 312 }
+  ]
+}

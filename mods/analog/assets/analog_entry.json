@@ -1,0 +1,8 @@
+                        {
+                            "drone_type": 255,
+                            "sdr_id": 65535,
+                            "drone_name": "analog",
+                            "firmware_fold": "analog",
+                            "nvram_fold": "nvram_wa520",
+                            "universal": false
+                        },
