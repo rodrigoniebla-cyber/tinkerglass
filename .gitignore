@@ -22,3 +22,6 @@ host/web/build/
 # cargo build output (eyepiece-pc submodule, or any stray cargo build at root)
 target/
 host/web/.svelte-kit/
+
+# ./tg dev snap output: screenshots dropped at repo root
+snap-*.png
