@@ -114,9 +114,11 @@ chain-of-trust / regulatory / shared-descriptor pieces that must stay stock.
 
 ## Milestones
 
-1. **Variant-switch service-restart test** (safe, no pigeon flash) — write a
-   different-but-existing variant name (e.g. `wa530`) to `pigeon_current_type`,
-   restart service, observe re-link. Restore.
+1. **Variant-switch service-restart test** (safe, no pigeon flash) — ✅ **DONE 2026-12-04.**
+   Wrote `wa530` to `pigeon_current_type`, toggled `dji.sdrs_agent_service`, confirmed
+   via inode comparison that the top-level `/vendor/modem_firmware/sparrow2/*.img`
+   hardlinks now point at wa530's inodes. Restored to `wa520`, verified back. Goggles
+   stayed healthy. Mechanism confirmed.
 2. **Custom-variant service-restart test** — create `/vendor/modem_firmware/sparrow2/analog/`
    with hardlinks to `wa520`, write `analog` to `pigeon_current_type`, restart,
    observe. Restore.
