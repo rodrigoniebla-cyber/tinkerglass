@@ -112,6 +112,18 @@ The allow-list — `bootarea.img`, `rf_nvram.bin`, `cp_nvram.bin`, `share_info.b
 must be hard-linked from `wa520`, never overridden by user files. These are the
 chain-of-trust / regulatory / shared-descriptor pieces that must stay stock.
 
+## The variant list is JSON
+
+Variant names the service accepts come from `/system/etc/dji.json` at
+`sdrs_agent_service.configuration.multi_type_compatibility.multi_type_list`,
+which has `multi_type_default: "wa520"` and 9 `support_type` entries
+(wa520, wa233, wa140, wm1695, wa521, za530_lite, za530_pro, wa020, wa530).
+Each entry has `drone_type`, `sdr_id`, `drone_name`, `firmware_fold`, `nvram_fold`.
+
+An unknown name in `pigeon_current_type` makes `dji_sdrs_agent` silently fall
+back to `multi_type_default` and rewrite the pointer file back — self-healing,
+good for safety, bad for custom-variant mods.
+
 ## Milestones
 
 1. **Variant-switch service-restart test** (safe, no pigeon flash) — ✅ **DONE 2026-12-04.**
@@ -119,16 +131,30 @@ chain-of-trust / regulatory / shared-descriptor pieces that must stay stock.
    via inode comparison that the top-level `/vendor/modem_firmware/sparrow2/*.img`
    hardlinks now point at wa530's inodes. Restored to `wa520`, verified back. Goggles
    stayed healthy. Mechanism confirmed.
-2. **Custom-variant service-restart test** — create `/vendor/modem_firmware/sparrow2/analog/`
-   with hardlinks to `wa520`, write `analog` to `pigeon_current_type`, restart,
-   observe. Restore.
-3. **mods/analog/ scaffold** — `mod.json`, docs. The install/uninstall logic
-   is a small shell script or C bridge calling `mount` + `ln` + property writes.
-   No C hooks, no tgd plumbing needed.
-4. **Full-boot test with placeholder blobs** — populate `analog/` with recognizable
-   non-stock files, reboot goggles, see where pigeon's boot fails. Confirms what
-   validation `brload` + pigeon ROM does on the second-stage images. Needs a known
-   recovery path if pigeon refuses to boot (service falls back to stock? Needs test).
+2. **Custom-variant service-restart test** — ✅ **DONE 2026-12-04.** Created
+   `/vendor/modem_firmware/sparrow2/analog/` with hardlinks to wa520, wrote
+   `analog` to `pigeon_current_type`, restarted service. Service rejected
+   `analog` (not in dji.json), silently fell back to `wa520`, rewrote the pointer.
+   Cleaned up (rm -rf analog/, remount ro), verified back to stock.
+3. **Pick a custom-variant approach.** Two options:
+   - **(A) Overlay /system/etc/dji.json** via LD_PRELOAD-on-`dji_sdrs_agent` that
+     intercepts `open()`/`openat()` of `/system/etc/dji.json` and returns our
+     modified copy. Clean (adds a real `analog` slot), but needs new tgd
+     plumbing to preload into a non-UI service, plus SELinux consideration for
+     where our modded file lives (probably `/data/dji/mods/analog/dji.json`).
+   - **(B) Repurpose an existing slot.** Pick a `support_type` entry the user
+     isn't using (e.g. `wa233` for Mavic 3 if they have a different drone),
+     back up that variant's folder to `/data/dji/mods/analog/backup/<slot>/`,
+     replace its files with the user's custom blobs, write the slot name to
+     `pigeon_current_type`. Downside: user loses one real drone's compat.
+     Upside: no new tgd plumbing, pure user-space mod.
+4. **mods/analog/ scaffold** — depends on choice above. In both cases it's
+   a small shell/C install step + mod.json, no in-process hooks.
+5. **Full-boot test with placeholder blobs** — populate the chosen slot with
+   recognizable non-stock files, reboot goggles, see where pigeon's boot fails.
+   Confirms what validation `brload` + pigeon ROM does on the second-stage
+   images. Needs a known recovery path if pigeon refuses to boot (does the
+   service fall back to stock? Unknown.)
 4. **Documentation on how to produce an encrypted .img** — pointer to upstream
    work, if any ever appears.
 
