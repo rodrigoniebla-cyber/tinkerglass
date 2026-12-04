@@ -53,86 +53,80 @@ second-stage images (`ap.img`, `cp.img`, `dsp.img`, `l1c.img`, `scp.img`) are
 replacement targets. `rf_nvram.bin` + `cp_nvram.bin` should also stay stock to
 preserve regulatory calibration.
 
-## First experiment (before any mod code)
+## What the service already gives us (passive observation 2026-12-04)
 
-Direct-stock-loader validation on hardware:
+Restarting `dji_sdrs_agent` via its own sanctioned prop toggle
+(`setprop dji.sdrs_agent_service 0` then `1`) runs the whole file-linking phase
+without flashing pigeon. The linking step is DJI's own code:
 
-1. Pick a non-critical slot — `scp.img` is the smallest. Back up the stock bytes.
-2. Stage an obviously-broken replacement at a known path (not in `/vendor`).
-3. Stop `dji_sdrs_agent`, reset pigeon via GPIO0, run `brload` + `fastboot` with
-   explicit paths: stock `bootarea.img` + the broken `scp.img`.
-4. Observe how pigeon rejects — error from `fastboot`, or silent accept + boot fail,
-   or hang. The failure mode tells us whether the loader does post-decrypt validation,
-   and it bounds whether an overlay mod would brick the device if someone supplies
-   an unencrypted file.
-
-This tests H1 without building any tgd plumbing. If pigeon silently accepts junk
-ciphertext and only fails at runtime, bind-mount / LD_PRELOAD both become viable.
-If `fastboot` refuses it, we need to understand its validation step first.
-
-## Overlay mechanism — three options (only after first experiment passes)
-
-### Option 1: per-file bind mount (preferred if it works)
-
-An init.rc hook (tgd-managed) that runs before `dji_sdrs_agent` and, for each
-allow-listed sub-image the user has supplied, executes:
-
-```sh
-mount --bind /data/dji/mods/analog/firmware/<variant>/<file> \
-             /vendor/modem_firmware/sparrow2/<variant>/<file>
+```
+mount -o remount,rw /vendor
+Link: /vendor/modem_firmware/sparrow2/<variant>/<file>.img -> /vendor/modem_firmware/sparrow2/<file>.img
+...
+mount -o remount,ro /vendor
 ```
 
-Per-file, not whole-folder: a half-populated mod folder must not take down pairing.
-The allow-list rejects `bootarea.img` and `*_nvram.bin`.
+So the mod doesn't need to add bind-mount or LD_PRELOAD plumbing to redirect paths —
+the service already consumes a variant selector (`/cali/sdr/nvram/pigeon_current_type`,
+5 bytes, writable) and does the linking itself. Pigeon is only re-flashed at full
+OS boot, so a variant swap persists only after reboot.
 
-Pros:
-- Transparent to `dji_sdrs_agent`. No LD_PRELOAD, no process surgery.
-- Easy to remove (umount reverts).
-- Works per-variant, so user can override one drone's firmware without affecting others.
+## First experiment (safe, service-restart only — no boot, no pigeon flash)
 
-Cons:
-- Needs SELinux policy allowing `mount` on `/vendor/modem_firmware/sparrow2/*` from
-  the context tgd runs as. Probably blocked by stock policy and needs a tinkerglass
-  policy addition.
-- `/vendor` is `ro,seclabel,relatime` — bind over a subdirectory is fine (the mount
-  table shows `/vendor` is a normal mount, not an overlay), but kernel config must
-  include `CONFIG_BLK_DEV_INITRD` + bind support (standard on Android, should be OK).
+1. Back up `/cali/sdr/nvram/pigeon_current_type` (5 bytes, usually `wa520`).
+2. Write a different-but-existing variant name (e.g. `wa530`) into it.
+3. Restart `dji_sdrs_agent` via the service prop.
+4. Read logcat for the service's re-link output — confirms the service accepts
+   the new name and re-links from `/vendor/modem_firmware/sparrow2/wa530/`.
+5. Restore the backup and restart the service again.
 
-### Option 2: LD_PRELOAD on `dji_sdrs_agent`
+This proves the variant-switch mechanism without any `/vendor` modification and
+without any pigeon flash. Fully reversible with one `cp` and one prop toggle.
 
-Add a tinkerglass preload target for system services (not just the UI session) and
-hook `open`/`openat`. When path matches `/vendor/modem_firmware/sparrow2/<variant>/<f>`
-and `/data/dji/mods/analog/firmware/<variant>/<f>` exists, redirect.
+If step 4 works, the follow-up is: create `/vendor/modem_firmware/sparrow2/analog/`
+(requires a `mount -o remount,rw /vendor` transaction, same one the service uses)
+with hard links to `wa520`'s files, set `pigeon_current_type` to `analog`, restart,
+and verify the service accepts a mod-defined variant name. That's the actual
+installer-mechanism test. Still no pigeon re-flash.
 
-Pros:
-- Works without touching mount policy.
-- Can be enabled/disabled per-boot via `dji.sdrs_agent_service` prop.
+The old brload/fastboot direct-call plan is retired — pigeon re-flash requires
+a full OS boot, and we haven't needed that path.
 
-Cons:
-- Needs new tgd plumbing. Today's `spawn_ui` adds LD_PRELOAD only to the UI;
-  system services are init-spawned, so we'd need either an init.rc override or a
-  pre-exec wrapper inserted into the service start line.
-- `dji_sdrs_agent` may pass firmware paths to `brload` / `fastboot` as argv, not
-  reopen them itself. If so, the LD_PRELOAD has to live in `brload` and `fastboot`
-  (children of dji_sdrs_agent) and those must inherit it — AGENTS.md trap: children
-  of `dji_glasses` inherit LD_PRELOAD, but `dji_sdrs_agent` is separate and its
-  children's inheritance is not guaranteed.
+## Overlay mechanism — now simplified
 
-### Option 3: binary shim
+The service already handles it. Our mod just needs to:
 
-Replace the path-handling wrapper in a new service that calls `brload` / `fastboot`
-with rewritten paths. Means replicating the logic of `sa_copy_fw_to_pigeon_default`
-in open source, which is big and brittle. Not recommended unless 1 and 2 both fail.
+1. On install: `mount -o remount,rw /vendor`, create `/vendor/modem_firmware/sparrow2/analog/`
+   with the user's `.img` files for the five second-stage slots and hard links
+   back to `wa520` for the `*_nvram.bin` and `*.bin` entries we do NOT want to
+   override (chain-of-trust + regulatory calibration).
+2. On activate: write `analog` to `/cali/sdr/nvram/pigeon_current_type` and restart
+   `dji_sdrs_agent` for the re-link, then `reboot` for pigeon to actually run the
+   new firmware. (Service-restart alone exercises the linking; only a full boot
+   reflashes pigeon.)
+3. On deactivate: write `wa520` back (or whatever the backup records) and restart.
+4. On uninstall: deactivate, then `rm -rf /vendor/modem_firmware/sparrow2/analog`
+   (rw transaction again), then `mount -o remount,ro /vendor`.
+
+The allow-list — `bootarea.img`, `rf_nvram.bin`, `cp_nvram.bin`, `share_info.bin` —
+must be hard-linked from `wa520`, never overridden by user files. These are the
+chain-of-trust / regulatory / shared-descriptor pieces that must stay stock.
 
 ## Milestones
 
-1. **One-shot bind-mount feasibility test** (needs goggles + a safe-to-restore
-   firmware folder). Verify: can `mount --bind` succeed from tgd's domain? Does
-   `dji_sdrs_agent` restart pick up the new path?
-2. **tgd hook for pre-service overlay** — a new entry in the mod manifest that
-   declares "overlay X over Y before service Z starts".
-3. **mods/analog/ scaffold** — directories, `mod.json`, docs. No C code until a
-   payload exists; this mod is pure config + an overlay slot.
+1. **Variant-switch service-restart test** (safe, no pigeon flash) — write a
+   different-but-existing variant name (e.g. `wa530`) to `pigeon_current_type`,
+   restart service, observe re-link. Restore.
+2. **Custom-variant service-restart test** — create `/vendor/modem_firmware/sparrow2/analog/`
+   with hardlinks to `wa520`, write `analog` to `pigeon_current_type`, restart,
+   observe. Restore.
+3. **mods/analog/ scaffold** — `mod.json`, docs. The install/uninstall logic
+   is a small shell script or C bridge calling `mount` + `ln` + property writes.
+   No C hooks, no tgd plumbing needed.
+4. **Full-boot test with placeholder blobs** — populate `analog/` with recognizable
+   non-stock files, reboot goggles, see where pigeon's boot fails. Confirms what
+   validation `brload` + pigeon ROM does on the second-stage images. Needs a known
+   recovery path if pigeon refuses to boot (service falls back to stock? Needs test).
 4. **Documentation on how to produce an encrypted .img** — pointer to upstream
    work, if any ever appears.
 
