@@ -25,3 +25,9 @@ host/web/.svelte-kit/
 
 # ./tg dev snap output: screenshots dropped at repo root
 snap-*.png
+
+# Local-only DJI reverse-engineering notes (firmware-dump libs, disassembly,
+# on-device configs, markdown findings). AGENTS.md rule 3 forbids this
+# content from the repository itself; the folder lives in-tree so paths in
+# docs can be clean relative links while git never sees it.
+/dji-research/
