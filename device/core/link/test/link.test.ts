@@ -156,7 +156,7 @@ describe("core.link", { timeout: 60_000 }, () => {
     for (const n of [0, 1] as const) {
       const l = await connect(r, n);
       const w = await l.hello(ROLE.PC_APP, "test 1.0", 4000);
-      assert.deepEqual(w, { protocol: 1, version: "test", interface: n, capabilities: [1, 2, 3, 4, 5, 6, 7] });
+      assert.deepEqual(w, { protocol: 1, version: "test", interface: n, capabilities: [1, 2, 3, 4, 5, 6, 7, 8] });
       await l.close();
     }
     assert.match(readFileSync(join(r.dir, "data/vendor/tinkerglass/log/tinkerglass.log"), "utf8"), /control 1: hello from "test 1.0" \(role 2, protocol 1\)/);
@@ -315,6 +315,59 @@ describe("core.link", { timeout: 60_000 }, () => {
       await assert.rejects(l.writeFile(sneaky, new Uint8Array([1])), (e: LinkError) => e.code === CODE.INVALID, sneaky);
     assert.ok(!existsSync(join(r.dir, "system/etc/x")) && !existsSync(join(r.dir, "vendor/tinkerglass/x")));
     assert.match(await l.diskUsage(), /^Filesystem 1K-blocks Used Available Use% Mounted on\n/);
+    await l.close();
+  });
+
+  test("install: path checks, tgd commit of the stage, its error text, one at a time", async () => {
+    const r = makeRoot();
+    const tgd = join(r.dir, "fake-tgd");
+    const argsLog = join(r.dir, "tgd-args");
+    // a stand-in for `tgd commit <stage>`: records its argv; a stage named "bad" fails as
+    // tgd_fail does, "slow" takes a while, anything else installs v2 and points current at it
+    writeFileSync(tgd, [
+      "#!/bin/sh",
+      `echo "$*" >> '${argsLog}'`,
+      'case "$2" in',
+      `  */bad) echo '{"ok":false,"error":"sha256 mismatch: lib/x.so"}'; exit 1 ;;`,
+      "  */slow) sleep 1 ;;",
+      "esac",
+      `mkdir -p '${r.dir}/vendor/tinkerglass/v2-test'`,
+      `ln -sfn v2-test '${r.dir}/vendor/tinkerglass/current'`,
+      `echo '{"ok":true,"dir":"v2-test"}'`,
+      "",
+    ].join("\n"));
+    execFileSync("chmod", ["755", tgd]);
+    const stage = "/data/vendor/tinkerglass/stage";
+    for (const d of ["", "/bad", "/slow"]) mkdirSync(join(r.dir, stage + d), { recursive: true });
+    writeFileSync(join(r.dir, stage, "a-file"), "x");
+    mkdirSync(join(r.dir, "data/vendor/tinkerglass/stage2"), { recursive: true });
+    const p = spawn(LINK, [r.version], { env: { ...r.env, TG_LINK_TGD: tgd }, stdio: "ignore" });
+    procs.push(p);
+    const l = await connect(r);
+    await l.hello(ROLE.WEB_APP, "test", 4000);
+    const code = (c: number) => (e: LinkError) => e.code === c;
+
+    await assert.rejects(l.install(""), code(CODE.INVALID));
+    await assert.rejects(l.install("data/vendor/tinkerglass/stage"), code(CODE.DENIED), "relative");
+    await assert.rejects(l.install(`${stage}/../../../../vendor`), code(CODE.DENIED), "..");
+    await assert.rejects(l.install("/data/vendor/tinkerglass/stage2"), code(CODE.DENIED), "a sibling sharing the prefix");
+    await assert.rejects(l.install("/vendor/tinkerglass/v1-test"), code(CODE.DENIED));
+    await assert.rejects(l.install(`${stage}/missing`), code(CODE.NOT_FOUND));
+    await assert.rejects(l.install(`${stage}/a-file`), code(CODE.NOT_FOUND), "a stage is a directory");
+    assert.ok(!existsSync(argsLog), "tgd never ran for a refused path");
+
+    await assert.rejects(l.install(`${stage}/bad`), (e: LinkError) => e.code === CODE.INSTALL_VERIFY && /sha256 mismatch: lib\/x\.so/.test(e.message));
+    assert.deepEqual(await l.install(stage), { version: "v2-test" });
+    assert.deepEqual(readFileSync(argsLog, "utf8").trim().split("\n"),
+      [`commit ${join(r.dir, stage)}/bad`, `commit ${join(r.dir, stage)}`], "tgd commit <stage>, the host path under $TG_ROOT");
+
+    const l0 = await connect(r, 0);
+    await l0.hello(ROLE.WEB_APP, "test", 4000);
+    const slow = l.install(`${stage}/slow`);
+    await until(() => readFileSync(argsLog, "utf8").includes("/slow"), 3000, "the slow commit");
+    await assert.rejects(l0.install(stage), code(CODE.INSTALL_BUSY));
+    assert.deepEqual(await slow, { version: "v2-test" });
+    await l0.close();
     await l.close();
   });
 

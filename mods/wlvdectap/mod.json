@@ -1,0 +1,27 @@
+{
+  "schema": 2,
+  "id": "wlvdectap",
+  "name": "WL Vdec Tap",
+  "version": "0.1.0",
+  "summary": "Direct pre-decoder tap on the drone's encoded video via duss_wl_recv (experimental).",
+  "description": "Dlopens libOmxWlVdecSource.so and calls its duss_wl_* C API to open a wireless-link receive channel on the same stream dji_media_server decodes. Forwards each encoded access unit over the tinkerglass video USB interface as H.264 (pixfmt 5). Pre-decoder: skips the LiveView WiFi-share downscale that dronecast's /tmp/liveview_to_wifi path may inherit. The channel's data_type and tunnel_id are unverified on hardware.",
+  "authors": ["tinkerglass community"],
+  "license": "AGPL-3.0-or-later",
+  "firmware": ["01.00.1600"],
+  "requires": ["core.display"],
+  "default": false,
+  "experimental": true,
+  "capabilities": ["opens a WL receive channel on the drone video", "sends H.264 over the tinkerglass video USB interface"],
+  "build": {
+    "bins": {
+      "wlvdectap_bridge": {
+        "src": ["bridge/wlvdectap_bridge.c", "bridge/wlvdectap_duss_wl.c", "bridge/usb_bulk.c"],
+        "libs": ["dl", "m"]
+      }
+    }
+  },
+  "menu": [
+    { "label": "WL Vdec Tap", "subtitle": "Experimental: pre-decoder drone video to a PC", "icon": "assets/icon.rgba",
+      "run": "wlvdectap_bridge", "args": [], "priority": 241 }
+  ]
+}

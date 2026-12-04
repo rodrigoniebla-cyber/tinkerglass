@@ -658,6 +658,91 @@ static void do_disk_usage(response *r) {
     fclose(f);
 }
 
+/* Commit a staged bundle: the request names a device path (a stage directory holding an
+ * index, as `tgd commit` takes it) that must be TG_PATH_STAGE or inside it. The actual install
+ * is tgd's `commit` (verifies every hash, writes the version, swaps current, prunes). We run the
+ * tgd of the running version (g_version_dir/TG_FILE_TGD, as for status) so link.c doesn't link
+ * in tgd's installer; TG_LINK_TGD overrides it for host tests.
+ *
+ * Path safety: `stage_path` must be absolute, free of "..", and TG_PATH_STAGE or below it
+ * (checked on the device form of the path, before tgc_path maps it under $TG_ROOT on the
+ * host). Anything else is CODE_DENIED. No shell: fork+execv, so the path is one argv entry.
+ *
+ * tgd's exit codes: 0 installed, 1 failed (tgd_fail: one {"ok":false,"error":...} line on
+ * stdout, its text is passed on), 2 usage; 127 here means it could not be executed. A second
+ * Install while one runs is CODE_INSTALL_BUSY. */
+static void do_install(const tinkerglass_control_v1_Install *q, response *r) {
+    const char *path = q->stage_path;
+    size_t pl = strlen(TG_PATH_STAGE);
+    if (!path[0]) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "Install needs a stage_path");
+        return;
+    }
+    if (path[0] != '/' || strstr(path, "/..")) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_DENIED,
+                "stage_path must be absolute and free of \"..\"");
+        return;
+    }
+    if (strncmp(path, TG_PATH_STAGE, pl) != 0 || (path[pl] != '/' && path[pl] != 0)) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_DENIED, "stage_path must be inside %s",
+                TG_PATH_STAGE);
+        return;
+    }
+    char real[TGC_PATH_MAX];
+    tgc_path(real, sizeof real, path);
+    struct stat st;
+    if (stat(real, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_NOT_FOUND,
+                "no staged bundle at %s (push it first)", path);
+        return;
+    }
+
+    char tgd[TGC_PATH_MAX];
+    const char *own = getenv("TG_LINK_TGD");
+    if (own && *own) snprintf(tgd, sizeof tgd, "%s", own);
+    else snprintf(tgd, sizeof tgd, "%s/%s", g_version_dir, TG_FILE_TGD);
+    /* one commit at a time across the link's connections (two hosts, or a retry) */
+    static atomic_int installing;
+    if (atomic_exchange(&installing, 1)) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INSTALL_BUSY, "another install is in progress");
+        return;
+    }
+    char *argv[] = { tgd, "commit", real, NULL };
+    static __thread char out[4096];
+    int rc = run_capture(argv, out, sizeof out);
+    atomic_store(&installing, 0);
+    if (rc == 0) {
+        r->which_body = tinkerglass_control_v1_Response_installed_tag;
+        /* after a commit, TG_PATH_CURRENT points at the new version's directory */
+        char current_path[TGC_PATH_MAX], link_target[256] = {0};
+        tgc_path(current_path, sizeof current_path, TG_PATH_CURRENT);
+        ssize_t n = readlink(current_path, link_target, sizeof link_target - 1);
+        if (n > 0) {
+            const char *name = strrchr(link_target, '/');
+            name = name ? name + 1 : link_target;
+            snprintf(r->body.installed.version, sizeof r->body.installed.version, "%s", name);
+        }
+        set_msg(r, tinkerglass_control_v1_Code_CODE_OK, "installed");
+        return;
+    }
+    if (rc == 127 || rc < 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot run %s", tgd);
+        return;
+    }
+    /* tgd_fail's line: {"ok":false,"error":"..."}; the message up to its closing quote
+     * (escapes are kept as written, it is only shown to a person) */
+    char why[160] = "";
+    const char *e = strstr(out, "\"error\":\"");
+    if (e) {
+        e += 9;
+        size_t k = 0;
+        for (; e[k] && k + 1 < sizeof why && !(e[k] == '"' && (k == 0 || e[k - 1] != '\\')); k++) why[k] = e[k];
+        why[k] = 0;
+    }
+    if (why[0]) set_msg(r, tinkerglass_control_v1_Code_CODE_INSTALL_VERIFY, "tgd commit: %s", why);
+    else set_msg(r, tinkerglass_control_v1_Code_CODE_INSTALL_VERIFY, "tgd commit failed (exit %d)", rc);
+}
+
 static void handle_request(const tinkerglass_control_v1_Request *q, response *r) {
     r->id = q->id;
     switch (q->which_body) {
@@ -670,6 +755,7 @@ static void handle_request(const tinkerglass_control_v1_Request *q, response *r)
     case tinkerglass_control_v1_Request_disk_usage_tag: do_disk_usage(r); break;
     case tinkerglass_control_v1_Request_reload_tag: do_reload(r); break;
     case tinkerglass_control_v1_Request_get_schema_tag: do_get_schema(&q->body.get_schema, r); break;
+    case tinkerglass_control_v1_Request_install_tag: do_install(&q->body.install, r); break;
     default:
         set_msg(r, tinkerglass_control_v1_Code_CODE_UNKNOWN_REQUEST,
                 "this tinkerglass version does not know that request (update the mods)");
@@ -882,6 +968,7 @@ static void serve(iface *f) {
             w->capabilities[w->capabilities_count++] = tinkerglass_control_v1_Capability_CAPABILITY_EVENTS;
             w->capabilities[w->capabilities_count++] = tinkerglass_control_v1_Capability_CAPABILITY_RELOAD;
             w->capabilities[w->capabilities_count++] = tinkerglass_control_v1_Capability_CAPABILITY_SCHEMA;
+            w->capabilities[w->capabilities_count++] = tinkerglass_control_v1_Capability_CAPABILITY_INSTALL;
             break;
         }
         case tinkerglass_control_v1_ClientMessage_subscribe_tag: {

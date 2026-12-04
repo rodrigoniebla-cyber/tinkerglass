@@ -163,7 +163,11 @@ export async function build(
     const extra = kind === "lib"
       ? ["-shared", "-fPIC", "-fvisibility=hidden", `-Wl,-soname,${basename(relOut)}`]
       : ["-fPIE", "-pie"];
-    run(tc.cc, [tc.target, ...COMMON, ...(unit.cflags ?? []), ...extra, ...LD, "-o", dst, ...srcs, ...(unit.libs ?? []).map((l) => `-l${l}`)]);
+    // staticlibs are prebuilt .a archives (e.g. libjpeg-turbo). They go after
+    // `srcs` so ld pulls what the mod code references. They contribute no
+    // DT_NEEDED (static linkage), so they don't need the ALLOWED_NEEDED allowlist.
+    const staticArgs = (unit.staticlibs ?? []);
+    run(tc.cc, [tc.target, ...COMMON, ...(unit.cflags ?? []), ...extra, ...LD, "-o", dst, ...srcs, ...staticArgs, ...(unit.libs ?? []).map((l) => `-l${l}`)]);
     run(tc.strip, [kind === "lib" ? "--strip-unneeded" : "--strip-all", dst]);
     const dyn = execFileSync(tc.readelf, ["-d", dst]).toString();
     for (const m of dyn.matchAll(/\(NEEDED\)\s+Shared library: \[([^\]]+)\]/g))
@@ -194,6 +198,7 @@ export async function build(
   const withLibs = (unit: BuildUnit, srcs: string[], dir: string): [string[], Partial<BuildUnit>] => {
     const cflags = [...(unit.cflags ?? []), ...(unit.include ?? []).flatMap((d) => ["-I", join(dir, d)])];
     const libs = [...(unit.libs ?? [])];
+    const staticlibs = (unit.staticlibs ?? []).map((p) => join(dir, p));
     const all = [...srcs];
     if (unit.use?.includes("ui")) {
       const ui = join(root, "device/lib/ui");
@@ -206,7 +211,7 @@ export async function build(
       all.push(join(pb, "pb_common.c"), join(pb, "pb_encode.c"), join(pb, "pb_decode.c"));
       cflags.push("-I", pb);
     }
-    return [all, { ...unit, cflags, libs }];
+    return [all, { ...unit, cflags, libs, staticlibs }];
   };
 
   // core modules and mods

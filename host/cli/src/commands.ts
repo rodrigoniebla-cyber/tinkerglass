@@ -491,6 +491,53 @@ register("doctor", {
   },
 });
 
+register("screencast", {
+  summary: "USB video: receive the goggles' screen here (BGRA or MJPEG; MJPEG fits 1080p30)",
+  usage: "tg screencast [--scale=1|2|4] [--fps=N] [--pixfmt=mjpeg|bgra|h264] [--quality=N] [--out=file.raw|.mjpeg|--stdout|--tcp[=PORT]] [--serial=S] [--send]",
+  run: async (a, out) => {
+    if (a.flags.has("send")) {
+      out(
+        "to send this PC's screen to the goggles, open `tg web` and pick PC Display,\n" +
+          "or use eyepiece-pc: https://github.com/tinkerglass-org/eyepiece-pc/releases",
+        { ok: true, direction: "send" },
+      );
+      return 0;
+    }
+    const { screencast } = await import("./screencast.ts");
+    const scale = flagStr(a, "scale") ? Number(flagStr(a, "scale")) : undefined;
+    const fps = flagStr(a, "fps") ? Number(flagStr(a, "fps")) : undefined;
+    if (scale !== undefined && ![1, 2, 4].includes(scale)) throw new Error("--scale must be 1, 2 or 4");
+    if (fps !== undefined && (fps < 1 || fps > 60)) throw new Error("--fps must be 1..60");
+    const pixfmtArg = flagStr(a, "pixfmt");
+    if (pixfmtArg !== undefined && !(["mjpeg", "bgra", "h264"] as string[]).includes(pixfmtArg))
+      throw new Error("--pixfmt must be 'mjpeg', 'bgra' or 'h264'");
+    const qualityArg = flagStr(a, "quality") ? Number(flagStr(a, "quality")) : undefined;
+    if (qualityArg !== undefined && (qualityArg < 1 || qualityArg > 100))
+      throw new Error("--quality must be 1..100");
+    const outFile = flagStr(a, "out");
+    const tcpFlag = a.flags.get("tcp");
+    const tcp = tcpFlag !== undefined;
+    const port = typeof tcpFlag === "string" ? Number(tcpFlag) : undefined;
+    if (port !== undefined && (!Number.isFinite(port) || port < 1 || port > 65535))
+      throw new Error("--tcp port must be 1..65535");
+    const sink: "ffplay" | "stdout" | "file" | "tcp" =
+      tcp ? "tcp" : outFile ? "file" : a.flags.has("stdout") ? "stdout" : "ffplay";
+    await screencast({
+      scale: scale as 1 | 2 | 4 | undefined,
+      fps,
+      pixfmt: pixfmtArg as "mjpeg" | "bgra" | "h264" | undefined,
+      quality: qualityArg,
+      sink,
+      file: outFile,
+      port,
+      serial: serial(a),
+      log: progress(a, out),
+    });
+    out("screencast ended", { ok: true });
+    return 0;
+  },
+});
+
 register("adb", {
   summary: "enable root ADB over USB (DUML); --scan: also try unknown cmd_ids (risky)",
   usage: "tg adb [--scan] [--yes]",

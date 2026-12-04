@@ -68,6 +68,7 @@ enum Capability {
   CAPABILITY_EVENTS = 5;            // Subscribe and Event
   CAPABILITY_RELOAD = 6;            // Request.reload
   CAPABILITY_SCHEMA = 7;            // Request.get_schema
+  CAPABILITY_INSTALL = 8;           // Request.install
 }
 
 message Welcome {
@@ -89,8 +90,9 @@ message Request {
     GetDiskUsage disk_usage = 8;
     Reload reload = 9;
     GetSchema get_schema = 10;
+    Install install = 11;
   }
-  reserved 11 to 31;
+  reserved 12 to 31;
 }
 
 enum Code {
@@ -105,6 +107,8 @@ enum Code {
   CODE_DENIED = 8;                  // not allowed here (a write below /system or /vendor)
   CODE_NOT_FOUND = 9;               // no such file, or no such mod or setting
   CODE_IO = 10;                     // the goggles could not read or write (message says why)
+  CODE_INSTALL_VERIFY = 11;         // Install: tgd rejected the staged bundle (bad signature, hash, or layout)
+  CODE_INSTALL_BUSY = 12;           // Install: another install or an update is already in progress
 }
 
 message Response {
@@ -120,6 +124,7 @@ message Response {
     FileWritten written = 9;
     DiskUsage disk_usage = 10;
     ModSchema schema = 11;
+    Installed installed = 12;
   }
 }
 
@@ -154,6 +159,22 @@ message App {
   string label = 2;
   uint32 pid = 3;                   // 0: not running
   bool ready = 4;
+}
+
+// ---- install ----------------------------------------------------------------------------------
+// Commit a bundle already staged on the goggles' filesystem (an eyepiece-pc marketplace or
+// updater download that has passed sha256 + ed25519 verification host-side; the goggles verify
+// the bundle's own signatures again). `stage_path` must point inside tgd's staging directory;
+// paths below /system, /vendor, or outside the allowed root are refused with CODE_DENIED. The
+// server answers once tgd's cmd_commit returns — either Installed with the new current version
+// id, or a Response with CODE_INSTALL_VERIFY / CODE_INSTALL_BUSY / CODE_DENIED and a message.
+
+message Install {
+  string stage_path = 1;            // absolute path inside tgd's staging dir
+}
+
+message Installed {
+  string version = 1;               // the id tgd wrote as `current` (e.g. "0.6.3-abc1234")
 }
 
 // ---- settings ---------------------------------------------------------------------------------

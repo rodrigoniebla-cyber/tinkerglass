@@ -1,0 +1,52 @@
+{
+  "schema": 2,
+  "id": "camera_pip",
+  "name": "Camera PiP",
+  "version": "0.1.0",
+  "summary": "Overlay the goggles' outward-facing (Real View) camera on the main picture.",
+  "description": "Pulls frames from the goggles' onboard outward-facing camera sensor and composites them as a picture-in-picture onto the main display. v0.1 is a scaffold: it registers a menu entry and a corner setting, but the v4l2 capture and core.display composite path still need to be wired. See RESEARCH.md.",
+  "authors": ["tinkerglass community"],
+  "license": "AGPL-3.0-or-later",
+  "firmware": ["01.00.1600"],
+  "requires": ["core.display", "core.menu"],
+  "default": false,
+  "experimental": true,
+  "capabilities": [
+    "reads the outward-facing camera sensor through /dev/v4l-subdev* (snsr_intf0)",
+    "composites a sub-window onto the GUI plane through core.display"
+  ],
+  "build": {
+    "preload": {
+      "src": ["camera_pip.c"],
+      "cflags": ["-U_FORTIFY_SOURCE"]
+    },
+    "bins": {
+      "camera_probe": {
+        "src": ["probe/camera_probe.c"]
+      }
+    }
+  },
+  "config": {
+    "enabled": {
+      "type": "bool",
+      "label": "Show PiP",
+      "default": false,
+      "live": true
+    },
+    "corner": {
+      "type": "enum",
+      "label": "Corner",
+      "default": "top-right",
+      "options": ["top-left", "top-right", "bottom-left", "bottom-right"]
+    },
+    "size_pct": {
+      "type": "int",
+      "label": "Size",
+      "default": 25,
+      "min": 10,
+      "max": 50,
+      "step": 5,
+      "unit": "%"
+    }
+  }
+}

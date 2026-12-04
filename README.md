@@ -33,6 +33,23 @@
 | [template](mods/template) | Minimal starter template for authoring new mods. |
 | Core ([display](device/core/display), [menu](device/core/menu)) | Always installed: *More* menu integration, UI-hide lease, and health monitoring. |
 
+## Recon tools (experimental mods)
+
+Three read-only probe binaries ship with the experimental mods. They
+help identify what the stock DJI firmware is doing so v0.2 of each mod
+can target the right subsystem. All are safe under SELinux enforcing
+(read-only ioctls or `/proc` metadata only). Run them with
+`--help` for details.
+
+| Probe | What it finds |
+|---|---|
+| `mods/camera_pip/bin/camera_probe` | Which `/dev/v4l-subdev*` carries the Real View camera's live format |
+| `mods/font_engine/bin/font_probe` | The biggest read-only mmap regions in `dji_glasses` — candidate baked-in glyph atlases |
+| `mods/mobile_bitrate/bin/duml_probe` | DUML character-device endpoints and the daemon holding each one open |
+
+See [docs/next-session.md](docs/next-session.md) for the step-by-step
+hardware runbook.
+
 ## Quick Start
 
 1. Power on the goggles (firmware `01.00.1600`) and connect them over USB.

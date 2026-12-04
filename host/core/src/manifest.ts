@@ -35,6 +35,7 @@ export interface DataSlot {
 export interface BuildUnit {
   src: string[];          // globs relative to the mod directory
   libs?: string[];        // -l<lib>
+  staticlibs?: string[];  // prebuilt static archives (.a) relative to the mod directory; linked without DT_NEEDED
   cflags?: string[];
   include?: string[];     // -I directories relative to the mod directory
   use?: ("ui" | "nanopb")[];   // SDK libraries compiled in (device/lib/<name>)
