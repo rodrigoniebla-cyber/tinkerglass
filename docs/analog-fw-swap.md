@@ -136,26 +136,29 @@ good for safety, bad for custom-variant mods.
    `analog` to `pigeon_current_type`, restarted service. Service rejected
    `analog` (not in dji.json), silently fell back to `wa520`, rewrote the pointer.
    Cleaned up (rm -rf analog/, remount ro), verified back to stock.
-3. **Pick a custom-variant approach.** Two options:
-   - **(A) Overlay /system/etc/dji.json** via LD_PRELOAD-on-`dji_sdrs_agent` that
-     intercepts `open()`/`openat()` of `/system/etc/dji.json` and returns our
-     modified copy. Clean (adds a real `analog` slot), but needs new tgd
-     plumbing to preload into a non-UI service, plus SELinux consideration for
-     where our modded file lives (probably `/data/dji/mods/analog/dji.json`).
-   - **(B) Repurpose an existing slot.** Pick a `support_type` entry the user
-     isn't using (e.g. `wa233` for Mavic 3 if they have a different drone),
-     back up that variant's folder to `/data/dji/mods/analog/backup/<slot>/`,
-     replace its files with the user's custom blobs, write the slot name to
-     `pigeon_current_type`. Downside: user loses one real drone's compat.
-     Upside: no new tgd plumbing, pure user-space mod.
-4. **mods/analog/ scaffold** — depends on choice above. In both cases it's
-   a small shell/C install step + mod.json, no in-process hooks.
-5. **Full-boot test with placeholder blobs** — populate the chosen slot with
-   recognizable non-stock files, reboot goggles, see where pigeon's boot fails.
-   Confirms what validation `brload` + pigeon ROM does on the second-stage
-   images. Needs a known recovery path if pigeon refuses to boot (does the
-   service fall back to stock? Unknown.)
-4. **Documentation on how to produce an encrypted .img** — pointer to upstream
+3. **Pick a custom-variant approach.** ✅ **DECIDED 2026-12-04:** approach B.
+   Approach A was tried first (`bind-mount a modded dji.json over /system/etc/dji.json`)
+   and **does not work on Goggles 3:** `/system` is a dm-verity-verified mount and
+   the kernel returns `EINVAL` on any `MS_BIND` that targets it, even from a
+   permissive context. An LD_PRELOAD variant was also rejected because `dji_sdrs_agent`
+   is a system service, not a UI-session child — tgd's `spawn_ui` is the only path
+   that installs our preload, and adding a system-service preload would need new
+   runtime plumbing. Approach B (repurpose an existing slot) avoids `/system`
+   entirely and lives in user space.
+4. **mods/analog/ scaffold (approach B)** — ✅ **DONE 2026-12-04.** `mods/analog/`
+   with `bridge/analog_overlay.c` (enable/disable/status) and three menu entries.
+   Default repurpose slot is `wa530`. End-to-end hardware test: enable backs up
+   wa530 to `/data/dji/mods/analog/backup/wa530/` (0 customs overwritten in test),
+   writes `wa530` to `pigeon_current_type`, restarts `dji_sdrs_agent`; inode
+   verification confirmed the top-level `/vendor/modem_firmware/sparrow2/*.img`
+   hardlinks flipped to wa530 (205/206/208/210/213). Disable restores from backup,
+   sets `wa520` back, restarts service; inodes back to wa520 (183/184/186/188/191),
+   all 5 files `match=YES`. Goggles healthy throughout.
+5. **Full-boot test with real blobs** — blocked on obtaining working encrypted
+   `.img` files for the five second-stage slots. Needs a known recovery path
+   if pigeon refuses to boot (does the service fall back to stock? Unknown.
+   Approach B is already self-recoverable to stock via `disable`.)
+6. **Documentation on how to produce an encrypted .img** — pointer to upstream
    work, if any ever appears.
 
 ## Safety

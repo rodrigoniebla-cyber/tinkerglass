@@ -4,7 +4,7 @@
   "name": "Analog FPV loader",
   "version": "0.1.0",
   "summary": "Load third-party SDR firmware onto the goggles' pigeon chip (installer only; blobs not included).",
-  "description": "Enables an 'analog' variant slot in DJI's SDR variant list by overlaying /system/etc/dji.json with a modded copy that adds a new multi_type_list entry. On enable, bind-mounts the modded JSON over /system/etc/dji.json, writes 'analog' to /cali/sdr/nvram/pigeon_current_type, and restarts dji_sdrs_agent. On full reboot, the pigeon chip would load user-supplied firmware from /vendor/modem_firmware/sparrow2/analog/. User must supply their own encrypted .img files — this mod ships no payload. Highly experimental; see docs/analog-fw-swap.md.",
+  "description": "Repurposes an unused SDR variant slot (default wa530) by backing up its files and replacing them with user-supplied encrypted .img files from /data/dji/mods/analog/custom/, then pointing /cali/sdr/nvram/pigeon_current_type at that slot. User must supply their own blobs — this mod ships no payload. Highly experimental; see docs/analog-fw-swap.md.",
   "authors": ["tinkerglass community"],
   "license": "AGPL-3.0-or-later",
   "firmware": ["01.00.1600"],
@@ -12,7 +12,8 @@
   "default": false,
   "experimental": true,
   "capabilities": [
-    "bind-mounts a modded /system/etc/dji.json",
+    "backs up /vendor/modem_firmware/sparrow2/<slot>/ to /data before modification",
+    "overwrites second-stage .img files in the chosen slot",
     "edits /cali/sdr/nvram/pigeon_current_type",
     "restarts dji_sdrs_agent via its own service prop"
   ],
