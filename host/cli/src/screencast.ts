@@ -179,6 +179,20 @@ async function sendRecord(pipe: UsbInterface, tag: string, body: Uint8Array): Pr
 const PIXFMT_BGRA = 1;
 const PIXFMT_H264 = 2;
 const PIXFMT_MJPEG = 3;
+/* H.264 flavors the drone-video mods announce. Framing is the same as
+ * PIXFMT_H264 — Annex-B NAL units — so the sink paths reuse the H.264
+ * branch; only the label changes so logs and ffplay window titles tell
+ * screencast's own H.264 apart from a drone capture. */
+const PIXFMT_H264_LIVEVIEW = 4;   // mods/dronecast
+const PIXFMT_H264_WL = 5;         // mods/wlvdectap
+
+const isH264 = (p: number) =>
+  p === PIXFMT_H264 || p === PIXFMT_H264_LIVEVIEW || p === PIXFMT_H264_WL;
+const pixfmtLabel = (p: number) =>
+  p === PIXFMT_H264_LIVEVIEW ? "H264/liveview" :
+  p === PIXFMT_H264_WL       ? "H264/wl" :
+  p === PIXFMT_H264          ? "H264" :
+  p === PIXFMT_MJPEG         ? "MJPEG" : "BGRA";
 
 /** TCP server sink: listen on `opts.port` (default 7878) and fan each frame
  *  out to every connected client. Slow clients are dropped (per-socket queue
@@ -209,6 +223,8 @@ function makeTcpSink(
     opts.log(`tcp: listening on 127.0.0.1:${port} — ${pfLabel} ${w}x${h}@${fps}; `
       + (pixfmt === PIXFMT_MJPEG
         ? `decode with: ffplay -f mjpeg -framerate ${fps} tcp://127.0.0.1:${port}`
+        : isH264(pixfmt)
+        ? `decode with: ffplay -f h264 -framerate ${fps} tcp://127.0.0.1:${port}`
         : `decode with: ffplay -f rawvideo -pixel_format bgra -video_size ${w}x${h} -framerate ${fps} tcp://127.0.0.1:${port}`));
   });
   const stream = new Writable({
@@ -238,12 +254,12 @@ function makeTcpSink(
 /** Pick the frame destination. ffplay is spawned once we know W/H. */
 function makeSink(opts: ScreencastOpts, w: number, h: number, fps: number, pixfmt: number): { stream: Writable; cleanup: () => void } {
   const sink = opts.sink ?? (process.stdout.isTTY ? "ffplay" : "stdout");
-  const pfLabel = pixfmt === PIXFMT_H264 ? "H264" : pixfmt === PIXFMT_MJPEG ? "MJPEG" : "BGRA";
+  const pfLabel = pixfmtLabel(pixfmt);
   if (sink === "stdout") {
     if (pixfmt === PIXFMT_MJPEG) {
       opts.log(`writing MJPEG (concatenated JPEG frames) to stdout — decode with: ffplay -f mjpeg -framerate ${fps} -`);
-    } else if (pixfmt === PIXFMT_H264) {
-      opts.log(`writing raw H264 Annex-B to stdout — decode with: ffplay -f h264 -framerate ${fps} -`);
+    } else if (isH264(pixfmt)) {
+      opts.log(`writing raw H264 Annex-B (${pfLabel}) to stdout — decode with: ffplay -f h264 -framerate ${fps} -`);
     } else {
       opts.log(`writing raw BGRA to stdout — decode with: ffplay -f rawvideo -pixel_format bgra -video_size ${w}x${h} -framerate ${fps} -`);
     }
@@ -267,13 +283,13 @@ function makeSink(opts: ScreencastOpts, w: number, h: number, fps: number, pixfm
         "-i", "-",
         "-window_title", `tinkerglass screencast ${w}x${h}@${fps} MJPEG`,
       ]
-    : pixfmt === PIXFMT_H264
+    : isH264(pixfmt)
     ? [
         "-loglevel", "warning",
         "-f", "h264",
         "-framerate", String(fps),
         "-i", "-",
-        "-window_title", `tinkerglass screencast ${w}x${h}@${fps} H264`,
+        "-window_title", `tinkerglass screencast ${w}x${h}@${fps} ${pfLabel}`,
       ]
     : [
         "-loglevel", "warning",

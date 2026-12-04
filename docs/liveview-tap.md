@@ -110,12 +110,39 @@ Code at [mods/wlvdectap/](../mods/wlvdectap/). Builds clean via `./tg dev build 
 | `bridge/wlvdectap_bridge.c` | main: USB bulk HELO → `wl_open()` → loop `wl_recv()` → `send_frame()` with pixfmt 5 |
 | `bridge/usb_bulk.c` | verbatim copy of dronecast's / screencast's USB pump |
 
-### Unknowns to settle on hardware before the first byte flows
+### Signatures resolved from disassembly (2026-12-03, no drone attached)
 
-1. **Signatures of each `duss_wl_*` function.** Names are confirmed; the arg counts and types are guesses. Fix with `strace -f -e trace=none -k dji_media_server` during a LiveView start, or by reading the call sites in `libwlm_liveview.so` / `libWorkModeLiveview.so` under a disassembler. The guesses in `wlvdectap_duss_wl.c` compile, won't crash on a missing symbol, but almost certainly disagree with the real ABI on arg order.
-2. **Channel parameters.** `duss_wl_channel_create_codec` wants a codec enum (H.264 — DJI's value TBD). `duss_wl_set_parm` wants `data_type` (MainStream vs Secondary), `tunnel_id`, and probably buffer-size. Strings in `libOmxWlSink.so` suggest the field names (`wlm_data_type`, `wlm_sink_type`, `wlm_tunnel_id`). Values come from `libWorkModeLiveview.so`'s instantiation path.
-3. **Single-subscriber?** If the channel is exclusive, opening ours will either fail with `-EBUSY` or starve the goggles' display. First-hardware test: launch wlvdectap, check if the goggles' own live view keeps working. If it dies, we need to tee or go to Option A instead.
-4. **Access-unit framing.** `duss_wl_recv` likely returns one NAL or one AU per call; the mod sends each as one FRAM record with pixfmt 5. PC side may need to strip or add Annex-B start codes depending on what DJI emits.
+`libduml_frwk.so` (2.5 MB) is the **definer** — libOmxWlVdecSource imports; frwk exports. Pulled `.so` into scratchpad (not the repo) and disassembled the entry points with the NDK's `llvm-objdump`. Decisive instructions:
+
+| Function | Entry-point behaviour | Signature |
+|---|---|---|
+| `duss_wl_create_channel` | `memcpy(*out, cfg, 0xaa0)` after `malloc(0xb08)` | `int duss_wl_create_channel(const duss_wl_channel_cfg_t *cfg, duss_wl_channel_t **out)` — cfg is **2720 bytes** |
+| `duss_wl_channel_create_codec` | call site `x0 = this+0x230 (desc), x1 = *(this+0xcd0) (channel)` | `int duss_wl_channel_create_codec(duss_wl_codec_desc_t *desc, duss_wl_channel_t *channel)` |
+| `duss_wl_set_parm` | tail-call vtable[3] with hardcoded `w2 = 0xa8` | `int duss_wl_set_parm(duss_wl_channel_t *channel, const void *parm)` — parm is **168 bytes** |
+| `duss_wl_recv` | tail-call vtable[2]; fallback does `usleep(w2 * 1000)` | `int duss_wl_recv(duss_wl_channel_t *channel, duss_wl_frame_t *frame_out, int timeout_ms)` |
+| `duss_wl_recv_on` / `_off` | tail-call vtable[8] / vtable[9] with channel only | `int duss_wl_recv_{on,off}(duss_wl_channel_t *channel)` |
+
+The scaffold in `mods/wlvdectap/bridge/wlvdectap_duss_wl.c` now uses these corrected signatures and dlopens `libduml_frwk.so` directly.
+
+### Config is JSON-driven
+
+The 2720-byte `duss_wl_channel_cfg_t` isn't something we hand-build. `libduml_frwk.so` exports a family of `json_to_duss_wl_*` parsers:
+
+- `json_to_duss_wl_prot_type_t`, `json_to_duss_wl_fmt_t`, `json_to_duss_wl_direction_t`, `json_to_duss_wl_open_type_t`, `json_to_duss_wl_prio_t`, `json_to_duss_wl_lte_type_t`, `json_to_duss_wl_codec_enc_mode_t`, `json_to_duss_wl_codec_err_prot_t`, `json_to_duss_wl_latency_pri_t`, `json_to_duss_wl_quality_pri_t`, `json_to_duss_wl_lte_stream_role_t`, `json_to_duss_wl_venc_link_mode_t`, `json_to_duss_wl_gdr_mode_t`, `json_to_duss_wl_fmt_t`, …
+- Plus callback setters `json_to_duss_wl_frame_full_cb`, `json_to_duss_wl_frame_empty_cb`, `json_to_duss_wl_codec_error_status_cb`, `json_to_duss_wl_codec_format_change_cb`.
+
+The actual channel configs live on-device:
+- `/system/etc/wlm_cfg.json` (27 KB) — module config. Keys: `common`, `ability_nego`, `rm_ctrl`, `power_ctrl`, `event_cb`, `dev_mgr`, `agt_mgr`, `msg_filter`, `event_track`, `lk_state`, `ds_master`, `data_fwd`, `link_sw`, `msg_dispatch`, `cmd_fusion`, `adaptive_mode`, `share_info`, `test`, `wl_manager_library`. Includes host IDs (`libwlm_module_id: 0x0e07`, `sdrs_agent_host_id: 0x0e04`, `usb_agent_host_id: 0x1c01`), abilities (`support_dual_chnl_video`, `hybrid_liveview`, `liveview_mode_switch`, `tunnel_forward`) and the full link-mode matrix.
+- `/system/etc/latency_first_lvpipe.json` (7 KB) — low-latency liveview pipe parameters.
+
+First-hardware action: find the entry point that loads wlm_cfg.json (probably `wlm_init` / `libwlm_load_config` / a method in `libduml_frwk`'s `create_slave_rpc_obj` / `create_master_rpc_obj` family); build the cfg struct through it rather than from scratch.
+
+### Still unknown and needing hardware
+
+1. **The JSON-to-cfg entry point.** The `json_to_duss_wl_*` helpers handle individual fields; there must be a top-level loader (e.g. `duss_wl_cfg_from_json_file`, `wlm_load_cfg`). Find with a `strings` grep + a disassembly of whichever process reads `/system/etc/wlm_cfg.json` first.
+2. **MainStream vs Secondary selection.** `libWorkModeLiveview.so` strings show `LiveviewObjectMainStream` and `LiveviewObjectSecondary`. The selection almost certainly lives in `wlm_cfg.json` under one of `share_info`, `link_sw`, or `adaptive_mode`. Drone-attached test: run LiveView, dump the actual cfg struct dji_media_server built (ptrace peek, or a small LD_PRELOAD shim that logs the cfg arg at create_channel).
+3. **Single-subscriber?** If the channel is exclusive, opening ours fails `-EBUSY` or black-screens the goggles. Launch with `--no-start` once implemented to probe before taking over.
+4. **Access-unit framing.** `duss_wl_recv` fills a `duss_wl_frame_t` struct — at least ~42 KB per the fallback write offset in its disassembly. The encoded-data pointer + length live somewhere in that struct; map it on the first successful recv.
 
 ### First hardware pass (drone reconnected + wlvdectap installed)
 
