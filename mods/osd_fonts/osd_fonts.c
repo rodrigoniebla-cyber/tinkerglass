@@ -410,8 +410,11 @@ __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
  * session instead. */
 __attribute__((visibility("default"))) void tg_mod_changed(int what) {
     if (!(what & (TG_CHANGED_CONFIG | TG_CHANGED_DATA))) return;
+    int was = g_enabled;
     apply_config();
-    if (!g_enabled) return;
+    /* turned off (font=dji icons=dji, or nothing usable): the view still holds our last atlas, so
+     * it re-reads too, and the hook now passes DJI's own descriptor through */
+    if (!g_enabled && !was) return;
     if (!g_display || g_display->ui_post(reload_on_ui, NULL) < 0 ||
         !__atomic_load_n(&g_view, __ATOMIC_ACQUIRE))
         TG_LOG(H, TG_INFO, "the overlay picks this up with the next OSD session");
