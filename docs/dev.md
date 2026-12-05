@@ -230,6 +230,11 @@ this machine's `node_modules` never meet the container's (pnpm's store is a volu
 `tinkerglass-dev-pnpm-store`). `--native` runs here regardless, `--container` forces the
 container. `tg doctor` says which way it will go.
 
+`TG_ASAN=1 pnpm test` builds the drivers of mod C code (`ccSanitized` in `host/testing.ts`) with
+ASan and UBSan, so an out-of-bounds access aborts the test. It is off by default: the ASan runtime
+of gcc 12 (the container's) crashes at random at start-up on kernels with 32-bit mmap
+randomisation, as on the CI runners.
+
 If `docker` is installed but hangs (`docker info` never returns; Docker Desktop's backend log says
 `connect tcp 192.168.65.7:2375: operation timed out`), its engine is stuck even though the Docker
 Desktop window is open: restart Docker Desktop (Troubleshoot → Restart, or quit and start it).

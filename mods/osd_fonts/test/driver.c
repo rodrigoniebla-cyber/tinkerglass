@@ -6,7 +6,7 @@
  *                                         the icons layer's>", "nofit" or "bad"; every cell is
  *                                         checked against the layer it must come from
  *   unpack <file> <sheet> <bytes>         decode a sheet into a buffer of exactly <bytes>:
- *                                         "ok" or "bad" (built with ASan, a write past it aborts)
+ *                                         "ok" or "bad" (with TG_ASAN=1, a write past it aborts)
  *   repack <file> <sheet>                 decode, encode with ew_pack, decode: "same" or "differ"
  * SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <stdio.h>

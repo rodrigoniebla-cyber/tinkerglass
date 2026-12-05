@@ -1,5 +1,5 @@
-// osd_fonts' pack code (dpf.h) as the mod runs it, built for this machine (driver.c, with ASan
-// where the compiler has it): every bundled pack parses, every text layer composes onto every
+// osd_fonts' pack code (dpf.h) as the mod runs it, built for this machine (driver.c; with
+// TG_ASAN=1 under ASan, see host/testing.ts): every bundled pack parses, every text layer composes onto every
 // icons layer into a full atlas, and broken files are refused without writing past a buffer.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -7,7 +7,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hostC } from "../../../host/testing.ts";
+import { ccSanitized, hostC } from "../../../host/testing.ts";
 import { buildDpf, SHEETS } from "../web/dpf.ts";
 
 const { after, before, test } = hostC;
@@ -16,14 +16,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ASSETS = resolve(HERE, "../assets");
 const TMP = mkdtempSync(join(tmpdir(), "osd_fonts-"));
 const BIN = join(TMP, "dpf");
-before(() => {
-  const args = ["-O1", "-g", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-o", BIN, resolve(HERE, "driver.c")];
-  try {
-    execFileSync("cc", ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", ...args], { stdio: "pipe" });
-  } catch {
-    execFileSync("cc", args);   // no sanitizer runtime here: the answers are still checked
-  }
-});
+before(() => ccSanitized(BIN, resolve(HERE, "driver.c"), ["-O1", "-g", "-Wall", "-Wextra", "-Werror", "-std=gnu11"]));
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
 function run(...cmds: string[][]): string[] {
@@ -97,7 +90,7 @@ test("damaged packs are refused", () => {
 
 test("a stream is never decoded past its buffer", () => {
   // Into a smaller buffer the decoder stops at the buffer's end (a run that would cross it is
-  // refused); under ASan any byte written past it aborts the driver, which fails this test.
+  // refused); with TG_ASAN=1 any byte written past it aborts the driver, which fails this test.
   const exact = 576 * 540 * 4;
   const smaller = [exact - 1, exact - 3, exact / 2, 4099, 1000, 257, 2];
   const answers = run(...[exact, exact + 4, ...smaller].map((n) => ["unpack", asset("icons-betaflight.dpf"), "MxDisplayPortBFHDFont", String(n)]));
