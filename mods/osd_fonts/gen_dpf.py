@@ -11,9 +11,8 @@ stock one:
     INAVHD   576x1728   16 x 32 cells of 36x54   INAV font codes 0x00-0x1FF
     INAVAuto 704x2112   16 x 32 cells of 44x66   same
 
-Glyphs come from a character set in one of two formats, both GPL-3.0 art (as the osdfont mod
-bundles too): INAV's digital OSD PNGs at their native 36x54 (`--inav`, which is the HD cell, so
-the HD sheets are 1:1 and crisp) or Betaflight's MAX7456 set (`--bf`, a .mcm from
+Glyphs come from a character set in one of two formats, both GPL-3.0 art: INAV's digital OSD
+PNGs at their native 36x54 (`--inav`, which is the HD cell, so the HD sheets are 1:1 and crisp) or Betaflight's MAX7456 set (`--bf`, a .mcm from
 betaflight-configurator, 12x18 per glyph). Each set is placed by meaning: the BF-coded sheet wants Betaflight's symbol codes and the
 INAV-coded one INAV's, so a set that is not native to a sheet goes through DJI_TO_INAV (or its
 inverse). Betaflight's 12x18 art is one bit per pixel and therefore upscaled by an integer
