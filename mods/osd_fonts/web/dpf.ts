@@ -146,7 +146,8 @@ export function fontToTextLayer(family: string): Uint8Array {
   return buildDpf(sheets);
 }
 
-/** Load a font file into the document so canvas text can use it. Returns the family name. */
+/** Load a font file into the document so canvas text can use it (both converters draw with it).
+ *  Returns the family name. */
 export async function loadFontFace(file: File): Promise<string> {
   const family = `osd_fonts-${Date.now().toString(36)}`;
   const face = new FontFace(family, await file.arrayBuffer());
