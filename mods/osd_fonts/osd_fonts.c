@@ -28,6 +28,9 @@
  * `icons=dji` takes the symbols from DJI's own atlas at run time, so nothing of DJI's art is
  * redistributed; `font=dji icons=dji` serves nothing at all and leaves the OSD byte-identical.
  *
+ * The goggles' own OSD text (voltage, battery, timer, bitrate) is a different path, the font engine's
+ * glyphs: goggles_font.c serves those from an .ofa atlas, set by `goggles_font`.
+ *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <dlfcn.h>
@@ -44,6 +47,8 @@
 TG_MOD("osd_fonts");
 
 #include "dpf.h"
+
+int goggles_font_init(const tg_host *host);    /* goggles_font.c */
 
 enum { MAX_PACKS = 32 };
 
@@ -417,7 +422,7 @@ __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
     H = host;
     g_display = H->service_get(TG_SERVICE_DISPLAY, 2);
     apply_config();
-    return 0;
+    return goggles_font_init(host);
 }
 
 /* Live: no UI restart, and the overlay changes on the next frame - the mod hands the view a new
