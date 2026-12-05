@@ -1,9 +1,24 @@
 # Design note: pigeon SDR firmware swap (analog FPV surface)
 
-Experimental. No code yet. Captures the attack surface so a future `mods/analog/` mod
-can load third-party radio firmware (e.g. Visor-style analog FPV demod) onto the
-goggles' pigeon SDR chip. **This is a sketch, not a plan to implement now** —
-see "Reality check" below.
+Experimental. Captures the attack surface for one approach to analog FPV on
+Goggles 3 — swapping third-party radio firmware onto the pigeon SDR chip.
+
+> **Pivot 2026-12-05 — this is probably not the right path.**
+> New intel says the Visor analog FPV plugin does **not** swap pigeon's
+> firmware. Visor leaves pigeon running stock DJI code and taps **raw
+> baseband I/Q samples** on the AP side, decoding analog FM-video in software
+> on the goggles' AArch64 SoC. No crypto to break, no `/vendor` writes, no
+> `bootarea.img` concerns — the whole attack lives in user space on the AP.
+>
+> The research direction has pivoted accordingly. See the raw-IQ-tap brief
+> (gitignored: `dji-research/goggles3-analog/raw-iq-tap-brief.md`) for what
+> we're hunting now: where pigeon exposes baseband samples to the AP, and
+> how tuning is controlled, on an unmodified system.
+>
+> The firmware-swap work described in the rest of this doc is still valid
+> as a parallel investigation — if someone ever produces a custom pigeon
+> firmware, the installer in `mods/analog/` loads it — but it's no longer
+> the primary path to Visor-equivalent analog FPV.
 
 Full technical findings live in the gitignored research notes at
 [`dji-research/goggles3-analog/FINDINGS.md`](../dji-research/goggles3-analog/FINDINGS.md).
