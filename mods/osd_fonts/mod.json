@@ -1,12 +1,11 @@
 {
   "schema": 2,
   "id": "osd_fonts",
-  "name": "OSD overlay font",
+  "name": "Flight controller OSD font",
   "version": "0.3.0",
   "summary": "Choose the typeface of the flight controller's OSD (Betaflight / INAV overlay).",
-  "description": "The overlay a Betaflight or INAV flight shows is drawn by the goggles from four bitmap font atlases (MxDisplayPortBF/INAV HD/Auto). This mod serves its own sheets in their place, and takes the typeface (the ASCII cells) and the symbols (units, batteries, arrows, artificial horizon) from independent sources: INAV's HD character set, Betaflight's MAX7456 fonts (betaflight, clarity, default, bold, digital, large, extra_large, vision, impact, impact_mini), a hyperlegible TTF, or your own font converted in the app - and, for the symbols, DJI's own art. 'auto' keeps each canvas in its own set. The goggles' own UI, its icons and its OSD text faces are not touched, and nothing is written to disk, so switching back to DJI's is exact.",
+  "description": "The overlay a Betaflight or INAV flight shows is drawn by the goggles from four bitmap font atlases (MxDisplayPortBF/INAV HD/Auto). This mod serves its own sheets in their place, and takes the typeface (the ASCII cells) and the symbols (units, batteries, arrows, artificial horizon) from independent sources: INAV's HD character set, Betaflight's MAX7456 fonts (betaflight, clarity, default, bold, digital, large, vision), a hyperlegible TTF, or your own font converted in the app - and, for the symbols, DJI's own art. 'auto' keeps each canvas in its own set. The goggles' own UI, its icons and its OSD text faces are not touched, and nothing is written to disk, so switching back to DJI's is exact.",
   "license": "AGPL-3.0-or-later",
-  "experimental": true,
   "default": false,
   "build": {
     "preload": {
