@@ -457,8 +457,8 @@ redistribute it freely, subject to the following restrictions:
 INAV digital OSD font set (mods/osd_fonts)
 ===================================================================
 From iNavFlight/inav-configurator, resources/osd, commit
-95504dcea167685e2f9adb08f5f17d6ff1a7462f, converted into the goggles' atlas
-format. https://github.com/iNavFlight/inav-configurator
+95504dcea167685e2f9adb08f5f17d6ff1a7462f (the 36x54 and 24x36 sets), converted
+into the mod's atlas formats. https://github.com/iNavFlight/inav-configurator
 
 GNU General Public License v3.0. The full text is in
 mods/osd_fonts/LICENSE-GPL3.txt and is installed with the mod.
