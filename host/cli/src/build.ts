@@ -13,7 +13,9 @@ import { protoStatus } from "./genproto.ts";
 
 const API = 28;
 const ALLOWED_NEEDED = new Set(["libc.so", "libdl.so", "libm.so", "liblog.so"]);
-const BUDGET_BYTES = 1536 * 1024;   // code on /vendor per version, see docs/safety.md
+// code and assets on /vendor per version; tgd keeps the previous one too. fw 01.00.1600 has about
+// 84 MB free there, the bundled OSD font atlases are about 0.7 MB of this
+const BUDGET_BYTES = 3 * 1024 * 1024;
 
 export interface BuildResult {
   version: string;
