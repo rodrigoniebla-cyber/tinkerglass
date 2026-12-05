@@ -37,6 +37,16 @@ cell size, so it is placed 1:1 — the first packs upscaled the 24×36 art and l
 The goggles' own UI, its icons and its four `DuFontOSD*` text faces are not touched; for those see
 the `osdfont` mod (same series).
 
+On the goggles, with an aircraft sending a Betaflight OSD (`tg dev snap`, the air unit idle so
+the video is black):
+
+| | |
+|---|---|
+| ![DJI's own atlas](screenshots/stock.png) | ![font=auto icons=auto](screenshots/auto.png) |
+| DJI's (`font=dji icons=dji`) | `auto` (default): Betaflight's own art on the BF canvas |
+| ![font=inav](screenshots/inav.png) | ![font=atkinson icons=inav](screenshots/atkinson-inav-symbols.png) |
+| `font=inav`: INAV's text, Betaflight's symbols | `font=atkinson icons=inav` |
+
 ### Changing it
 
 Both settings are **live**: a new choice costs no UI restart. An atlas that is already loaded
