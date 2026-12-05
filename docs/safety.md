@@ -138,7 +138,7 @@ Hardware results are on fw 01.00.1600.
 | PC Display: bridge, hardware decode, display output, BACK exit, also under enforcing | **validated on hardware** with eyepiece-pc 0.3; streaming and head tracking under enforcing **not yet tested** |
 | Background mod: uploaded picture | **validated on hardware** |
 | Background presets (shipped JPEGs served by the mod), live refresh | host-tested (`mods/background/test`); **not yet validated** on hardware |
-| Flight controller OSD font (`osd_fonts`): own atlases for the Betaflight/INAV overlay | complete packs **validated on hardware** with an aircraft sending OSD; text and symbols as separate layers, composed on the goggles, host-tested (`mods/osd_fonts/test`) and **not yet validated** on hardware; the live switch without a UI restart **not yet validated** |
+| Flight controller OSD font (`osd_fonts`): own atlases for the Betaflight/INAV overlay | **validated on hardware** with an aircraft sending a Betaflight OSD: text and symbol layers composed on the goggles, the live switch between them and back to DJI's; the INAV canvas **not yet validated**; composition and damaged packs host-tested (`mods/osd_fonts/test`) |
 | Sounds mod (sets, live setting with preview, volume slider) | **validated on hardware**; loudness per volume step not yet judged by ear |
 | Screenshots (`tg dev snap`) and buttons (`tg dev key`) | **validated on hardware** |
 | Hub: lifecycle under `tgd`, IMU fan-out, the MCU stop on every exit path (I10) | host-tested with a fake MCU (`device/core/hub/test`); **not yet validated** on hardware |

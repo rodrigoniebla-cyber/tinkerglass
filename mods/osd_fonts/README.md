@@ -104,16 +104,16 @@ to see what a pack will look like.
 ./tg dev push osd_fonts                    # reload the UI (no reboot)
 ```
 
-Verified on the goggles with an aircraft sending OSD, with complete packs (before the typeface and
-the symbols became separate layers): the overlay draws in the pack's typeface and DJI's own UI
-stays as it is. Without an aircraft the goggles never ask for an atlas — the mod then logs
-`ready: …` and nothing else — and when they do ask, they load **both** canvases (BFAuto and BFHD)
-even with a single canvas selected, so every layer is composed for all four atlases.
+Verified on the goggles with an aircraft sending a Betaflight OSD: the text and symbol layers
+compose into full atlases (576×540 HD, 704×660 Auto), every setting switches live, back to DJI's
+included, and DJI's own UI stays as it is. The INAV canvas has not been tried on hardware yet.
+Without an aircraft the goggles never ask for an atlas — the mod then logs `ready: …` and nothing
+else — and when they do ask, they load **both** canvases (BFAuto and BFHD) even with a single
+canvas selected.
 
-The composition of a text layer into the atlas of its symbols is host-tested
-(`test/pack.test.ts` runs `dpf.h`, the code the mod uses, against every bundled layer and against
-damaged files); a text layer whose cells do not match the atlas, or any pack that does not parse,
-leaves DJI's atlas in place.
+The composition is also host-tested (`test/pack.test.ts` runs `dpf.h`, the code the mod uses,
+against every bundled layer and against damaged files); a text layer whose cells do not match the
+atlas, or any pack that does not parse, leaves DJI's atlas in place.
 
 Sources, commits and licences of the bundled art: [FONTS.md](FONTS.md). The bundle installs
 that file and the licence texts next to the assets.
