@@ -62,6 +62,10 @@ static int load_file(const char *path) {
 
 static int glyph_of(int face, unsigned short code, ofa_glyph *g) { return ofa_find(&g_face[face], code, g); }
 
+/* No close hook is needed: in this runtime EwFntOpen checks the resource's magic and returns the
+ * resource itself, and EwFntClose does nothing. A handle is the font's static descriptor - it never
+ * goes away and is never reused for another font - and remember() keeps each one once, only for
+ * our OFA_FACES (4) faces, so the table cannot fill up. */
 #define MAX_OPEN 8
 typedef struct {
     void *handle;
