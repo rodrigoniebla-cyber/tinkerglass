@@ -11,6 +11,10 @@
  * from its own sheet, and passes every other resource through untouched. The renderer still scrolls
  * one cell at a time, so every element keeps its position.
  *
+ * A settings change shows on the next frame: the mod also wraps the DisplayPort view's config
+ * handler and destructor (DuDisplayPortView_onConfigChanged, DuDisplayPortView__Done) to know the
+ * live view, and asks it to re-read its atlas.
+ *
  * A pack is a .dpf file (mods/osd_fonts/gen_dpf.py) holding sheets at exactly the stock sizes in the
  * stock code order. Two settings pick what goes into them, independently:
  *
@@ -138,7 +142,7 @@ static struct {                         /* the resolved layers, per canvas */
 
 static const tg_host *H;
 static const tg_display_api *g_display;   /* core.display, for ui_post */
-static void *g_view;                      /* the DisplayPort view, as of its last config change */
+static void *g_view;                      /* the live DisplayPort view, NULL once it is destroyed */
 static int g_enabled;
 static unsigned g_served;
 
@@ -291,7 +295,7 @@ static void build_atlas(int i) {
     free(icons);
 }
 
-/* ---- the one hook ------------------------------------------------------------- */
+/* ---- the hooks ---------------------------------------------------------------- */
 
 __attribute__((visibility("default"))) void *EwLoadResource(const void *res, const void *vmt) {
     static void *(*real)(const void *, const void *);
@@ -316,11 +320,22 @@ __attribute__((visibility("default"))) void *EwLoadResource(const void *res, con
 
 /* The view is the only thing that knows which atlas is active, and it re-reads it through
  * DuDisplayPortView_setConfig - which its own change handler calls. We never need to create one:
- * the UI calls the handler on every config change, so this wrapper just remembers the instance. */
+ * the UI calls the handler on every config change, so this wrapper just remembers the instance
+ * (until DuDisplayPortView__Done below forgets it). */
 __attribute__((visibility("default"))) void DuDisplayPortView_onConfigChanged(void *view) {
     static void (*real)(void *);
     if (!real) real = (void (*)(void *))dlsym(RTLD_NEXT, "DuDisplayPortView_onConfigChanged");
     __atomic_store_n(&g_view, view, __ATOMIC_RELEASE);
+    if (real) real(view);
+}
+
+/* Embedded Wizard frees the view when the OSD session ends: forget it then, so reload_on_ui never
+ * calls into a destroyed object. Only the remembered one is cleared, never a newer view. */
+__attribute__((visibility("default"))) void DuDisplayPortView__Done(void *view) {
+    static void (*real)(void *);
+    if (!real) real = (void (*)(void *))dlsym(RTLD_NEXT, "DuDisplayPortView__Done");
+    void *expected = view;
+    __atomic_compare_exchange_n(&g_view, &expected, NULL, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     if (real) real(view);
 }
 
@@ -406,8 +421,8 @@ __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
 }
 
 /* Live: no UI restart, and the overlay changes on the next frame - the mod hands the view a new
- * atlas (see reload_on_ui). Until the view has been seen once, the change lands with the next OSD
- * session instead. */
+ * atlas (see reload_on_ui). While there is no view (none seen yet, or the last one destroyed), the
+ * change lands with the next OSD session instead. */
 __attribute__((visibility("default"))) void tg_mod_changed(int what) {
     if (!(what & (TG_CHANGED_CONFIG | TG_CHANGED_DATA))) return;
     int was = g_enabled;
