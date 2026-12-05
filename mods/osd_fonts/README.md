@@ -49,10 +49,11 @@ the video is black):
 
 ### Changing it
 
-Both settings are **live**: a new choice costs no UI restart. An atlas that is already loaded
-cannot be swapped under the engine (it decoded our frames into surfaces), so the change shows up the
-next time the goggles build the DisplayPort view — the next OSD session, or right after switching
-the Canvas setting in the goggles' menu.
+Both settings are **live**: a new choice costs no UI restart and shows on the next frame. The mod
+asks the DisplayPort view to re-read its atlas and hands it a new one, so the engine decodes it
+afresh instead of reusing the surfaces it made from the old. Only if the view has not been seen
+yet — no flight controller has sent an OSD since the UI started — does the change land with the
+next OSD session instead.
 
 In the app, the mod's card has the two dropdowns and a converter: pick any `.ttf`/`.otf`, it is
 rasterised into a text layer here (the goggles cannot rasterise a font) and uploaded as
