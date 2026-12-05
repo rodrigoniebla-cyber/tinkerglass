@@ -195,7 +195,8 @@ static long long now_ms(void) {
 
 static void build_atlas(int i) {
     if (g_at[i].built) return;
-    g_at[i].built = 1;
+    g_at[i].built = 1;                  /* tried once per settings change, even if it fails */
+    g_at[i].epoch = g_epoch;
 
     const char *name = ATLAS_NAMES[i];
     int canvas = canvas_of(name);
@@ -281,7 +282,6 @@ static void build_atlas(int i) {
         g_at[i].variant.entries = &g_at[i].entry;
         g_at[i].variant.count = 1;
         g_at[i].variant.reserved = 0;
-        g_at[i].epoch = g_epoch;
         TG_LOG(H, TG_INFO, "%s: %ux%u, %u B stream from %s + %s in %lld ms", name, s->frame_w,
                s->frame_h, (unsigned)stream_len, text_from, icons_from, now_ms() - t0);
     } else {
