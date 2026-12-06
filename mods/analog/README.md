@@ -1,11 +1,14 @@
 # analog — pigeon SDR firmware-swap loader (experimental)
 
-> **Note 2026-12-05:** this mod implements firmware-swap, which is NOT how
-> the Visor analog FPV plugin actually works. Visor leaves pigeon stock and
-> taps raw I/Q samples on the AP side, doing analog demod in software there.
-> That raw-IQ-tap approach needs a different mod and is being researched
-> separately. This firmware-swap mod is still useful IF anyone ever produces
-> a custom pigeon firmware blob, but it is not the Visor path.
+> **Status 2026-12-05 PM.** Static RE of the goggles AP binary found **no
+> raw-IQ interface visible on stock firmware** — pigeon only exposes
+> already-demodulated digital video over USB, and there's no AP-side tuning
+> code (it's all forwarded to pigeon over DUML). That means Visor's approach
+> is one of: (a) pigeon-side firmware mod — which is exactly what this
+> installer enables, (b) a hidden dump channel we can flip via a config
+> override, or (c) something weirder. Tomorrow's hardware probes narrow it
+> down. Until then, **this mod is potentially the right tool**, not a
+> parallel-path investigation. See `docs/analog-fw-swap.md`.
 
 Installer side only. This mod lets third-party SDR firmware run on the
 Goggles 3 pigeon chip by repurposing an existing SDR variant slot in

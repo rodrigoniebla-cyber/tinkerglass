@@ -3,22 +3,26 @@
 Experimental. Captures the attack surface for one approach to analog FPV on
 Goggles 3 — swapping third-party radio firmware onto the pigeon SDR chip.
 
-> **Pivot 2026-12-05 — this is probably not the right path.**
-> New intel says the Visor analog FPV plugin does **not** swap pigeon's
-> firmware. Visor leaves pigeon running stock DJI code and taps **raw
-> baseband I/Q samples** on the AP side, decoding analog FM-video in software
-> on the goggles' AArch64 SoC. No crypto to break, no `/vendor` writes, no
-> `bootarea.img` concerns — the whole attack lives in user space on the AP.
+> **Pivot #2 — 2026-12-05 PM.** Static RE of `dji_sdrs_agent` is complete.
+> Full report in the gitignored `dji-research/goggles3-analog/raw-iq-tap-findings.md`.
+> Short version: **the AP has no raw-IQ interface visible on stock firmware.**
+> Pigeon talks to the AP only over USB bulk endpoints (vid 0x2CA3 pid 0x1020);
+> iface 3 (ep 0x84) carries already-demodulated digital liveview video (not
+> I/Q), and iface 6 (`sdr_dump`, ep 0x87) is a dormant dump channel shipped
+> with `status: 0` that MIGHT emit something if flipped via a `DJI_JSON`
+> env-override — but whether it carries raw I/Q is unknown without hardware
+> probing. No AP-side tuning code exists at all; tuning is a DUML command
+> forwarded to pigeon.
 >
-> The research direction has pivoted accordingly. See the raw-IQ-tap brief
-> (gitignored: `dji-research/goggles3-analog/raw-iq-tap-brief.md`) for what
-> we're hunting now: where pigeon exposes baseband samples to the AP, and
-> how tuning is controlled, on an unmodified system.
+> **This means firmware swap (the rest of this doc) may still be the right
+> path.** If tomorrow's hardware probes show iface 6 silent and iface 3
+> demodulated-only, Visor must be doing a pigeon-side change after all, and
+> the `mods/analog/` installer we built is the tool for it. H1 is back in the
+> "maybe correct" bucket, not parked.
 >
-> The firmware-swap work described in the rest of this doc is still valid
-> as a parallel investigation — if someone ever produces a custom pigeon
-> firmware, the installer in `mods/analog/` loads it — but it's no longer
-> the primary path to Visor-equivalent analog FPV.
+> Three concrete hardware probes queued for tomorrow are in the raw-iq-tap
+> findings report §4. They distinguish "raw I/Q over sdr_dump" vs "iface 3
+> demodulated only" vs "nothing stock exposes raw" in one session.
 
 Full technical findings live in the gitignored research notes at
 [`dji-research/goggles3-analog/FINDINGS.md`](../dji-research/goggles3-analog/FINDINGS.md).
