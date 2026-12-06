@@ -7,9 +7,27 @@
   "license": "AGPL-3.0-or-later",
   "experimental": true,
   "default": false,
-  "requires": ["core.menu"],
-  "build": { "preload": { "src": ["template.c"], "cflags": ["-U_FORTIFY_SOURCE"] } },
+  "requires": [
+    "core.menu"
+  ],
+  "build": {
+    "preload": {
+      "src": [
+        "template.c"
+      ],
+      "cflags": [
+        "-U_FORTIFY_SOURCE"
+      ]
+    }
+  },
   "config": {
-    "watch_opens": { "type": "bool", "label": "Log opens of UI pictures", "default": false }
-  }
+    "watch_opens": {
+      "type": "bool",
+      "label": "Log opens of UI pictures",
+      "default": false
+    }
+  },
+  "assets": [
+    "assets/icon.rgba"
+  ]
 }

@@ -4,11 +4,17 @@
   "name": "WiFi",
   "version": "0.1.0",
   "summary": "Connect the goggles to a wireless network (Unisoc UWE5622).",
-  "description": "Loads the sprdwl_ng WiFi driver on demand, writes a wpa_supplicant config from the user's SSID/PSK, and brings wlan0 up as a client so the marketplace and updater can reach the internet without a tethered PC. v0.1 is a scaffold: config + menu entry only. v0.2 wires the actual bring-up — see RESEARCH.md for the recipe and SELinux work needed.",
-  "authors": ["tinkerglass community"],
+  "description": "Loads the sprdwl_ng WiFi driver on demand, writes a wpa_supplicant config from the user's SSID/PSK, and brings wlan0 up as a client so the marketplace and updater can reach the internet without a tethered PC. v0.1 is a scaffold: config + menu entry only. v0.2 wires the actual bring-up \u2014 see RESEARCH.md for the recipe and SELinux work needed.",
+  "authors": [
+    "tinkerglass community"
+  ],
   "license": "AGPL-3.0-or-later",
-  "firmware": ["01.00.1600"],
-  "requires": ["core.menu"],
+  "firmware": [
+    "01.00.1600"
+  ],
+  "requires": [
+    "core.menu"
+  ],
   "default": false,
   "experimental": true,
   "capabilities": [
@@ -18,12 +24,18 @@
   ],
   "build": {
     "preload": {
-      "src": ["wifi.c"],
-      "cflags": ["-U_FORTIFY_SOURCE"]
+      "src": [
+        "wifi.c"
+      ],
+      "cflags": [
+        "-U_FORTIFY_SOURCE"
+      ]
     },
     "bins": {
       "wifi_agent": {
-        "src": ["agent/wifi_agent.c"]
+        "src": [
+          "agent/wifi_agent.c"
+        ]
       }
     }
   },
@@ -43,13 +55,26 @@
       "type": "string",
       "label": "Passphrase",
       "default": "",
-      "help": "8–63 characters for WPA2; empty for an open network."
+      "help": "8\u201363 characters for WPA2; empty for an open network."
     },
     "country_code": {
       "type": "enum",
       "label": "Country code",
       "default": "XX",
-      "options": ["XX", "US", "CA", "GB", "DE", "FR", "ES", "IT", "NL", "AU", "JP", "BR"],
+      "options": [
+        "XX",
+        "US",
+        "CA",
+        "GB",
+        "DE",
+        "FR",
+        "ES",
+        "IT",
+        "NL",
+        "AU",
+        "JP",
+        "BR"
+      ],
       "help": "Pick the two-letter code matching where the goggles physically are. XX = unset (WiFi stays off)."
     },
     "hidden": {
@@ -57,5 +82,8 @@
       "label": "Hidden network",
       "default": false
     }
-  }
+  },
+  "assets": [
+    "assets/icon.rgba"
+  ]
 }

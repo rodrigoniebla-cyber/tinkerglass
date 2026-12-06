@@ -5,19 +5,38 @@
   "version": "0.1.0",
   "summary": "Holds a kernel wake-lock while on, so the goggles do not idle themselves off. Safety shutdowns (thermal, low battery, kernel panic, explicit power off) still fire.",
   "license": "AGPL-3.0-or-later",
-  "firmware": ["01.00.1600"],
-  "requires": ["core.display", "core.menu"],
+  "firmware": [
+    "01.00.1600"
+  ],
+  "requires": [
+    "core.display",
+    "core.menu"
+  ],
   "default": false,
   "experimental": true,
   "capabilities": [
     "writes the mod's own name to /sys/power/wake_lock while enabled, and to /sys/power/wake_unlock on turn-off",
     "reads /sys/power/wake_lock to tell whether the lock is held (for the status entry)",
-    "adds three menu entries under More → tinkerglass (on / off / status)"
+    "adds three menu entries under More \u2192 tinkerglass (on / off / status)"
   ],
   "build": {
-    "preload": { "src": ["no_poweroff.c"], "cflags": ["-U_FORTIFY_SOURCE"] }
+    "preload": {
+      "src": [
+        "no_poweroff.c"
+      ],
+      "cflags": [
+        "-U_FORTIFY_SOURCE"
+      ]
+    }
   },
   "config": {
-    "enabled": { "type": "bool", "label": "Hold the wake-lock from boot", "default": false }
-  }
+    "enabled": {
+      "type": "bool",
+      "label": "Hold the wake-lock from boot",
+      "default": false
+    }
+  },
+  "assets": [
+    "assets/icon.rgba"
+  ]
 }

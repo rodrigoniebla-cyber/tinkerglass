@@ -5,10 +5,16 @@
   "version": "0.1.1",
   "summary": "Swap the on-screen-display glyph set for a user-chosen one.",
   "description": "Replaces the glyph atlas the goggles' UI draws from, so numbers, labels and HUD text can use a different style. v0.1.1 mmaps the chosen atlas from /data/vendor/tinkerglass/data/font_engine/ and exposes it to the interposer; the interposer itself is still not wired. See RESEARCH.md.",
-  "authors": ["tinkerglass community"],
+  "authors": [
+    "tinkerglass community"
+  ],
   "license": "AGPL-3.0-or-later",
-  "firmware": ["01.00.1600"],
-  "requires": ["core.menu"],
+  "firmware": [
+    "01.00.1600"
+  ],
+  "requires": [
+    "core.menu"
+  ],
   "default": false,
   "experimental": true,
   "capabilities": [
@@ -17,13 +23,22 @@
   ],
   "build": {
     "preload": {
-      "src": ["font_engine.c", "interposer/interposer.c"],
-      "cflags": ["-U_FORTIFY_SOURCE"],
-      "libs": ["dl"]
+      "src": [
+        "font_engine.c",
+        "interposer/interposer.c"
+      ],
+      "cflags": [
+        "-U_FORTIFY_SOURCE"
+      ],
+      "libs": [
+        "dl"
+      ]
     },
     "bins": {
       "font_probe": {
-        "src": ["probe/font_probe.c"]
+        "src": [
+          "probe/font_probe.c"
+        ]
       }
     }
   },
@@ -32,7 +47,12 @@
       "type": "enum",
       "label": "Font",
       "default": "stock",
-      "options": ["stock", "mono", "sans", "classic"]
+      "options": [
+        "stock",
+        "mono",
+        "sans",
+        "classic"
+      ]
     },
     "interposer": {
       "type": "bool",
@@ -46,7 +66,10 @@
       "accept": "application/zip",
       "file": "fonts.zip",
       "max_kb": 2048,
-      "help": "A .zip of named glyph atlases (one per option above) — stored under the mod's data slot."
+      "help": "A .zip of named glyph atlases (one per option above) \u2014 stored under the mod's data slot."
     }
-  }
+  },
+  "assets": [
+    "assets/icon.rgba"
+  ]
 }

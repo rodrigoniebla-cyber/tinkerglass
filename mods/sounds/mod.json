@@ -5,18 +5,41 @@
   "version": "1.2.0",
   "summary": "Choose how the goggles' buttons sound and how loud: soft clicks, chimes, bubbles, wood or a quiet tick.",
   "description": "Replaces the navigation clicks (move, select, back) and the connected chime with designed buzzer patterns. Warnings, recording and every other sound stay stock, also with Off, so a low battery is never silent. A volume slider makes the button sounds quieter or up to about twice as loud. A new choice or volume applies at once and plays once as a preview.",
-  "authors": ["Zuim"],
+  "authors": [
+    "Zuim"
+  ],
   "license": "AGPL-3.0-or-later",
-  "firmware": ["01.00.1600"],
+  "firmware": [
+    "01.00.1600"
+  ],
   "default": true,
-  "capabilities": ["plays its own notes through DJI's buzzer player instead of the stock clicks"],
-  "build": { "preload": { "src": ["sounds.c"], "libs": ["m"] } },
+  "capabilities": [
+    "plays its own notes through DJI's buzzer player instead of the stock clicks"
+  ],
+  "build": {
+    "preload": {
+      "src": [
+        "sounds.c"
+      ],
+      "libs": [
+        "m"
+      ]
+    }
+  },
   "config": {
     "sound": {
       "type": "enum",
       "label": "Button sounds",
       "default": "Wood",
-      "options": ["Original", "Soft click", "Chime", "Bubble", "Wood", "Tick", "Off"],
+      "options": [
+        "Original",
+        "Soft click",
+        "Chime",
+        "Bubble",
+        "Wood",
+        "Tick",
+        "Off"
+      ],
       "live": true,
       "help": "Applies at once. Off silences the clicks only; warnings always sound."
     },
@@ -31,5 +54,8 @@
       "live": true,
       "help": "Loudness of the button sounds (100 % = as designed; Original at 100 % is exactly stock). Warnings keep the stock volume."
     }
-  }
+  },
+  "assets": [
+    "assets/icon.rgba"
+  ]
 }

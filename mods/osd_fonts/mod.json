@@ -23,7 +23,8 @@
     "assets/*.ofa",
     "FONTS.md",
     "LICENSE-GPL3.txt",
-    "OFL.txt"
+    "OFL.txt",
+    "assets/icon.rgba"
   ],
   "data": {
     "pack": {

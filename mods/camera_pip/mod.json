@@ -5,10 +5,17 @@
   "version": "0.1.0",
   "summary": "Overlay the goggles' outward-facing (Real View) camera on the main picture.",
   "description": "Pulls frames from the goggles' onboard outward-facing camera sensor and composites them as a picture-in-picture onto the main display. v0.1 is a scaffold: it registers a menu entry and a corner setting, but the v4l2 capture and core.display composite path still need to be wired. See RESEARCH.md.",
-  "authors": ["tinkerglass community"],
+  "authors": [
+    "tinkerglass community"
+  ],
   "license": "AGPL-3.0-or-later",
-  "firmware": ["01.00.1600"],
-  "requires": ["core.display", "core.menu"],
+  "firmware": [
+    "01.00.1600"
+  ],
+  "requires": [
+    "core.display",
+    "core.menu"
+  ],
   "default": false,
   "experimental": true,
   "capabilities": [
@@ -17,12 +24,18 @@
   ],
   "build": {
     "preload": {
-      "src": ["camera_pip.c"],
-      "cflags": ["-U_FORTIFY_SOURCE"]
+      "src": [
+        "camera_pip.c"
+      ],
+      "cflags": [
+        "-U_FORTIFY_SOURCE"
+      ]
     },
     "bins": {
       "camera_probe": {
-        "src": ["probe/camera_probe.c"]
+        "src": [
+          "probe/camera_probe.c"
+        ]
       }
     }
   },
@@ -37,7 +50,12 @@
       "type": "enum",
       "label": "Corner",
       "default": "top-right",
-      "options": ["top-left", "top-right", "bottom-left", "bottom-right"]
+      "options": [
+        "top-left",
+        "top-right",
+        "bottom-left",
+        "bottom-right"
+      ]
     },
     "size_pct": {
       "type": "int",
@@ -48,5 +66,8 @@
       "step": 5,
       "unit": "%"
     }
-  }
+  },
+  "assets": [
+    "assets/icon.rgba"
+  ]
 }
