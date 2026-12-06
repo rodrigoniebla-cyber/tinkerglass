@@ -1,0 +1,61 @@
+{
+  "schema": 2,
+  "id": "dronecast",
+  "name": "Drone Cast",
+  "version": "0.1.0",
+  "summary": "Forward the drone LiveView H.264 stream to a PC over USB (experimental).",
+  "description": "Triggers DJI's LiveView state machine on the goggles, reads the datagrams it publishes on /tmp/liveview_to_wifi and forwards them over the tinkerglass video USB interface as H.264 (pixfmt 4). Experimental: the LiveView entry point and the registration handshake are not yet confirmed on hardware.",
+  "authors": [
+    "tinkerglass community"
+  ],
+  "license": "AGPL-3.0-or-later",
+  "firmware": [
+    "01.00.1600"
+  ],
+  "requires": [
+    "core.display"
+  ],
+  "default": false,
+  "experimental": true,
+  "capabilities": [
+    "starts DJI LiveView",
+    "reads the drone video datagrams",
+    "sends H.264 over the tinkerglass video USB interface"
+  ],
+  "build": {
+    "bins": {
+      "dronecast_bridge": {
+        "src": [
+          "bridge/dronecast_bridge.c",
+          "bridge/dronecast_liveview.c",
+          "bridge/usb_bulk.c"
+        ],
+        "libs": [
+          "dl",
+          "m"
+        ]
+      }
+    }
+  },
+  "menu": [
+    {
+      "id": "dronecast",
+      "label": "Drone Cast",
+      "icon": "assets/icon.rgba",
+      "priority": 240,
+      "group": true
+    },
+    {
+      "label": "Drone Cast",
+      "subtitle": "Experimental: drone LiveView to a PC",
+      "icon": "assets/icon.rgba",
+      "run": "dronecast_bridge",
+      "args": [],
+      "priority": 240,
+      "parent": "dronecast"
+    }
+  ],
+  "assets": [
+    "assets/icon.rgba"
+  ]
+}

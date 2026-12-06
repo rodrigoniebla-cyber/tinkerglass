@@ -378,8 +378,8 @@ static int keys_open(tg_ui *ui) {
         snprintf(p, sizeof p, "%s/%s", TG_PATH_INPUT_DIR, devs[i]);
         ui->key_fd[i] = open(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
         if (ui->key_fd[i] < 0) { ui_log(ui, 'E', "cannot open %s: %s", p, strerror(errno)); return -1; }
-        /* exclusive where the policy allows it (permissive); under enforcing the
-         * grab is refused and core.display keeps the keys from the hidden UI */
+        /* exclusive where the policy allows it (permissive, as sessions are); under
+         * enforcing the grab is refused and core.display keeps the keys from the hidden UI */
         if (ioctl(ui->key_fd[i], EVIOCGRAB, 1) < 0) ui_log(ui, 'I', "no grab on %s (%s): core.display filters the UI's keys", p, strerror(errno));
     }
     return 0;

@@ -13,6 +13,8 @@
   /** the root terminal's warning was read and accepted (this page view only) */
   let rootOk = $state(false);
   let path = $state("/data/vendor/tinkerglass/state/last_crash");
+  /** the power action waiting for its confirmation */
+  let confirm = $state<"reboot" | "off" | null>(null);
   let scan = $state((() => { try { return localStorage.getItem("tg.scan") === "1"; } catch { return false; } })());
 
   async function openTerminal() {
@@ -67,20 +69,45 @@
 <div class="card dev">
   <div class="row between">
     <h3><Icon name="terminal" size={18} /> Developer</h3>
-    <span class="small muted mono">SELinux {app.selinux ?? "?"} · tgd {app.status?.tgd} · {app.dev?.label}{app.status?.ram ? " · RAM try" : ""}</span>
+    <span class="small muted mono">tgd {app.status?.tgd} · {app.dev?.label}{app.status?.ram ? " · RAM try" : ""}</span>
   </div>
   <p class="small muted">Installs go to <code>/vendor/tinkerglass</code> (a try: a RAM overlay over it), settings and data to
-    <code>/data/vendor/tinkerglass</code>. Sessions run in the stock UI's SELinux domain, enforcing, as after a boot.</p>
-
-  <label class="check small">
-    <input type="checkbox" id="dev-permissive" checked={app.permissive} onchange={(e) => app.setPermissive(e.currentTarget.checked)} />
-    Leave SELinux permissive after installs and starts (nothing is refused, denials are only listed in the log). Off: the mods run exactly as after a boot, and the log lists what SELinux refused.
-  </label>
+    <code>/data/vendor/tinkerglass</code>. Sessions run in the stock UI's SELinux domain, permissive (connecting switches goggles that booted stock).</p>
 
   <label class="check small">
     <input type="checkbox" id="dev-scan" checked={scan} onchange={(e) => setScan(e.currentTarget.checked)} />
     When enabling ADB, also try unknown DJI command ids (only for untested firmware; their effect is unknown)
   </label>
+
+  {#if app.link}
+    <div class="power">
+      <div class="row between">
+        <div class="stack tight">
+          <strong class="small">Goggles power</strong>
+          <span class="small muted">As with the power button: the mods stop on the way.</span>
+        </div>
+        <div class="row">
+          <button onclick={() => (confirm = "reboot")} disabled={!!app.busy}><Icon name="reboot" size={18} /> Reboot</button>
+          <button onclick={() => (confirm = "off")} disabled={!!app.busy}><Icon name="power" size={18} /> Power off</button>
+        </div>
+      </div>
+      {#if confirm}
+        <div class="note warn">
+          <Icon name={confirm === "off" ? "power" : "reboot"} />
+          <strong>{confirm === "off" ? "Switch the goggles off?" : "Reboot the goggles?"}</strong>
+          <span>{confirm === "off"
+            ? "They switch off as with the power button. The connection drops; the power button turns them on again, with the mods as they are."
+            : "They restart with the mods as they are now (about a minute). The connection drops in the meantime; this page picks them up again by itself."}</span>
+          <div class="row">
+            <button class="primary" disabled={!!app.busy}
+              onclick={() => { const c = confirm; confirm = null; if (c === "off") app.powerOff(); else app.reboot(); }}>
+              {confirm === "off" ? "Switch off now" : "Reboot now"}</button>
+            <button class="ghost" onclick={() => (confirm = null)}>Cancel</button>
+          </div>
+        </div>
+      {/if}
+    </div>
+  {/if}
 
   <details bind:open={remoteOpen}>
     <summary>Remote (screen + buttons)</summary>
@@ -111,8 +138,7 @@
         <div><button class="danger" onclick={() => (rootOk = true)}>I understand the risk</button></div>
       </div>
     {:else}
-      <p class="small muted">Runs as root in the ADB shell's SELinux domain: under enforcing some files and
-        processes stay out of reach. <code>exit</code> ends it.</p>
+      <p class="small muted">Runs as root in the ADB shell's SELinux domain. <code>exit</code> ends it.</p>
       <div class="term" bind:this={termEl}></div>
       {#if !term || ended}<div><button class="danger" onclick={openTerminal}><Icon name="terminal" size={18} /> {ended ? "Open a new root terminal" : "Open root terminal"}</button></div>{/if}
     {/if}
@@ -131,6 +157,8 @@
 
 <style>
   .dev h3 { display: inline-flex; gap: 8px; align-items: center; }
+  .power .tight { gap: 2px; }
+  .power { display: grid; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
   .term { min-height: 320px; margin-top: 8px; }
   .term:empty { min-height: 0; }
   .root-warn { margin-top: 8px; }

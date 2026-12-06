@@ -213,7 +213,8 @@ int main(void) {
                     tg_ui_present(ui);
                     int a = tg_ui_key(ui, -1);
                     if (a == TG_UI_EXIT || a == TG_UI_BACK) continue;
-                    if (request(TG_PATH_RUN, TG_FILE_POWER_REQ, "reboot\n")) done = ACT_REBOOT;
+                    if (tgc_power_request(0) == 0) done = ACT_REBOOT;
+                    else tgc_log('E', "settings", "cannot request the reboot: %s", strerror(errno));
                 } else if (act == ACT_STOP) {
                     if (request(TG_PATH_RUN, TG_FILE_STOP_REQ, "stop\n")) done = ACT_STOP;
                 } else {

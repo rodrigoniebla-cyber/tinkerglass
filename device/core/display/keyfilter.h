@@ -1,10 +1,11 @@
 /*
  * Key filter for the stock UI's input reads while an app is in front.
  *
- * Apps read the button devices themselves. They can't take them exclusively
- * (EVIOCGRAB is not in dji_services' ioctl allowlist under enforcing), so the
- * hidden stock UI would still get every press and could navigate, or change
- * settings, behind the app. core.display filters the UI's own reads instead:
+ * Apps read the button devices themselves. One that doesn't take them
+ * exclusively (tg_ui's EVIOCGRAB works in permissive sessions; under enforcing
+ * it is not in dji_services' ioctl allowlist) leaves the hidden stock UI every
+ * press, so it could navigate, or change settings, behind the app.
+ * core.display filters the UI's own reads instead:
  *
  *  - only the watched keys (the contract's buttons); other input passes;
  *  - presses and repeats of the keys an app takes now are dropped: all of

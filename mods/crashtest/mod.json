@@ -8,8 +8,28 @@
   "license": "AGPL-3.0-or-later",
   "experimental": true,
   "default": false,
-  "build": { "preload": { "src": ["crashtest.c"] } },
+  "build": {
+    "preload": {
+      "src": [
+        "crashtest.c"
+      ]
+    }
+  },
   "config": {
-    "mode": { "type": "enum", "label": "Misbehaviour", "default": "none", "options": ["none", "init", "fail", "later", "hang"] }
-  }
+    "mode": {
+      "type": "enum",
+      "label": "Misbehaviour",
+      "default": "none",
+      "options": [
+        "none",
+        "init",
+        "fail",
+        "later",
+        "hang"
+      ]
+    }
+  },
+  "assets": [
+    "assets/icon.rgba"
+  ]
 }

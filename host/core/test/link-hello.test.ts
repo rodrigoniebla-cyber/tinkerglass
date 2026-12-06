@@ -4,20 +4,20 @@
 // last status because the health poll never counted a failure.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ControlLink, ROLE, type Pipe } from "../src/link.ts";
+import { ControlLink, Role, frame, type Pipe } from "../src/link.ts";
 
 const never = () => new Promise<never>(() => {});
 
 test("hello gives up when the write never completes", async () => {
   const pipe: Pipe = { send: never, recv: never, close: async () => {} };
   const t0 = Date.now();
-  await assert.rejects(new ControlLink(pipe).hello(ROLE.WEB_APP, "test", 200), /write to the control interface never completed/);
+  await assert.rejects(new ControlLink(pipe).hello(Role.WEB_APP, "test", 200), /write to the control interface never completed/);
   assert.ok(Date.now() - t0 < 1500, "within the timeout, not after it");
 });
 
 test("hello gives up when nothing answers after the write", async () => {
   const pipe: Pipe = { send: async () => {}, recv: never, close: async () => {} };
-  await assert.rejects(new ControlLink(pipe).hello(ROLE.WEB_APP, "test", 200), /took the hello but did not answer/);
+  await assert.rejects(new ControlLink(pipe).hello(Role.WEB_APP, "test", 200), /took the hello but did not answer/);
 });
 
 test("a status request gives up when the write never completes", async () => {
@@ -30,4 +30,41 @@ test("a status request gives up when the write never completes", async () => {
 test("a status request gives up when nothing answers after the write", async () => {
   const pipe: Pipe = { send: async () => {}, recv: never, close: async () => {} };
   await assert.rejects(new ControlLink(pipe).status(200), /did not answer the request in time/);
+});
+
+// After the hello, a request is bounded the same way: a write that never completes, or a link
+// that is lost while the request waits, must not leave the caller hanging.
+const welcome = frame(Uint8Array.of(0x0a, 0x00));
+
+function linkWith(send: Pipe["send"], recvAfterWelcome: () => Promise<Uint8Array>) {
+  let first = true;
+  const pipe: Pipe = {
+    send,
+    recv: () => (first ? ((first = false), Promise.resolve(welcome)) : recvAfterWelcome()),
+    close: async () => {},
+  };
+  return new ControlLink(pipe);
+}
+
+test("a request gives up when its write never completes", async () => {
+  let sends = 0;
+  const link = linkWith(() => (sends++ ? never() : Promise.resolve()), never);
+  await link.hello(Role.CLI, "test", 200);
+  await assert.rejects(link.status(200), /did not answer the request in time/);
+});
+
+test("a request fails as soon as the link is lost", async () => {
+  let sends = 0;
+  let lose!: (e: Error) => void;
+  const link = linkWith(
+    () => (sends++ ? never() : Promise.resolve()),
+    () => new Promise((_, no) => { lose = no; }),
+  );
+  await link.hello(Role.CLI, "test", 200);
+  const t0 = Date.now();
+  const pending = link.status();
+  await new Promise((r) => setTimeout(r, 10));
+  lose(new Error("USB read: stall"));
+  await assert.rejects(pending, /control link is gone: USB read: stall/);
+  assert.ok(Date.now() - t0 < 1000, "not at the request's timeout");
 });

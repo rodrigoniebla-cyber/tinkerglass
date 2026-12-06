@@ -2,7 +2,7 @@
 // $TG_ROOT, simulated properties, mounts and keys) and a fake goggles root
 // with a fake dji_glasses. Shared by the tgd, planner and install tests.
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, ftruncateSync, mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gen } from "../../../../host/cli/src/gen.ts";
 
@@ -11,7 +11,7 @@ export function buildHostTgd(repo: string, out: string): void {
   execFileSync("cc", [
     "-DTG_HOST", '-DTG_BUILD_VERSION="test"', "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
     "-Wno-format-truncation", "-std=gnu11", "-I", join(repo, "device/sdk"), "-I", join(repo, "device/runtime/common"),
-    "-o", out, ...["boot", "tgd", "cores", "index", "install", "plat", "session", "tree", "usb"].map((f) => join(repo, `device/runtime/tgd/${f}.c`)),
+    "-o", out, ...["boot", "tgd", "cores", "index", "install", "plat", "selinux", "session", "tree", "usb"].map((f) => join(repo, `device/runtime/tgd/${f}.c`)),
     join(repo, "device/runtime/common/tgc.c"),
   ], { stdio: "inherit" });
 }
@@ -84,7 +84,23 @@ esac
 while true; do sleep 0.05; done
 `;
 
-/** /vendor, a fake /system/bin/dji_glasses and the build properties. */
+// /dev/mem as a sparse file: physical address = file offset. The matrix's addresses
+// (contract/firmware.json) are 0x17b6648 and 0x17e6888.
+export const MEM_A = 0x17b6648, MEM_B = 0x17e6888;
+export function fakeMem(dir: string, words: Record<number, number>) {
+  mkdirSync(join(dir, "dev"), { recursive: true });
+  const fd = openSync(join(dir, "dev/mem"), "w");
+  ftruncateSync(fd, 0x1800000);
+  for (const [at, w] of Object.entries(words)) {
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(w);
+    writeSync(fd, b, 0, 4, Number(at));
+  }
+  closeSync(fd);
+}
+
+/** /vendor, a fake /system/bin/dji_glasses, the build properties and an enforcing kernel whose
+ *  selinux_state is at a matrix address (tgd boot's switch succeeds). */
 export function makeFakeRoot(dir: string): void {
   mkdirSync(join(dir, "vendor/etc"), { recursive: true });   // stock; tgd never creates it
   mkdirSync(join(dir, "data/vendor"), { recursive: true });  // created by Android's init
@@ -99,6 +115,7 @@ export function makeFakeRoot(dir: string): void {
   writeFileSync(join(dir, "props/ro.dji.build.version"), "10.00.67.17");
   writeFileSync(join(dir, "props/ro.build.display.id"), "test-build");
   writeFileSync(join(dir, "props/init.svc.dji_glasses"), "running");
+  fakeMem(dir, { [MEM_B]: 0x01000100 });
 }
 
 /** Short timers so sessions become healthy within ~1 s. */

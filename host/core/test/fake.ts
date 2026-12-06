@@ -11,12 +11,12 @@ import { fakeEnv } from "../../../device/runtime/tgd/test/hostbuild.ts";
 export class FakeGoggles implements Device {
   readonly label = "fake";
   readonly commands: string[] = [];
-  /** the kernel's SELinux mode; a booted device is enforcing, the devmem switch changes it */
+  /** the kernel's SELinux mode; a stock boot is enforcing, the devmem switch makes it permissive */
   selinux: "Enforcing" | "Permissive" = "Enforcing";
+  /** false: a kernel without a known selinux_state address (the devmem switch changes nothing) */
+  switchable = true;
   /** the mode at each `runcon` (the switch into the boot domain is denied under enforcing) */
   readonly runconModes: string[] = [];
-  /** the mode at each kernel-log read */
-  readonly klogReads: string[] = [];
   constructor(readonly root: string) {}
 
   /** /vendor/x, /data/x, /system/x → <root>/vendor/x … (not /proc, /sys, /dev). */
@@ -26,15 +26,17 @@ export class FakeGoggles implements Device {
 
   async sh(cmd: string): Promise<ShellResult> {
     this.commands.push(cmd);
-    if (/(^|\s)runcon /.test(cmd)) this.runconModes.push(this.selinux);
-    if (/^getenforce/.test(cmd)) return { out: `${this.selinux}\n`, code: 0 };
-    // the goggles' kernel log: refused to the shell under enforcing; the fake kernel logged no denials
-    if (/dmesg/.test(cmd)) {
-      this.klogReads.push(this.selinux);
-      return this.selinux === "Enforcing" ? { out: "TG_KLOG_DENIED\n", code: 0 } : { out: "", code: 0 };
+    // runcon into the boot domain: refused under enforcing; the host has no such domain, so the
+    // command runs without it
+    const rc = /(^|\s)runcon \S+ /.exec(cmd);
+    if (rc) {
+      this.runconModes.push(this.selinux);
+      if (this.selinux === "Enforcing") return { out: "runcon: Permission denied\n", code: 1 };
+      cmd = cmd.replace(rc[0], rc[1]);
     }
+    if (/^getenforce/.test(cmd)) return { out: `${this.selinux}\n`, code: 0 };
     if (/busybox devmem/.test(cmd)) {
-      this.selinux = / 8 0x01;/.test(cmd) ? "Enforcing" : "Permissive";
+      if (this.switchable) this.selinux = "Permissive";
       return { out: "", code: 0 };
     }
     if (/^getprop ro\.dji\.build\.version/.test(cmd)) return { out: "10.00.67.17\n", code: 0 };

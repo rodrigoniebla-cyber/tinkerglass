@@ -27,11 +27,11 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #ifndef TG_HOST
+#include <dlfcn.h>
 #include <sys/system_properties.h>
 #endif
 
@@ -79,23 +79,13 @@ void tgd_build_id(char *out, int n) {
     }
 }
 
-int tgd_session_running(void) {
-    char p[TGC_PATH_MAX];
-    PJ(p, TG_PATH_RUN, "session.lock");
-    int fd = open(p, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    int running = flock(fd, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK;
-    close(fd);
-    return running;
-}
-
 int tgd_session_stop(int timeout_ms) {
-    if (!tgd_session_running()) return 0;
+    if (!tgc_session_running()) return 0;
     char p[TGC_PATH_MAX];
     PJ(p, TG_PATH_RUN, TG_FILE_STOP_REQ);
     tgc_write_str(p, "stop\n");
     for (int t = 0; t < timeout_ms; t += 100) {
-        if (!tgd_session_running()) return 0;
+        if (!tgc_session_running()) return 0;
         tgc_sleep_ms(100);
     }
     return -1;
@@ -167,12 +157,6 @@ static void read_trim(const char *dir, const char *name, char *out, size_t n) {
 static int cmd_status(void) {
     char p[TGC_PATH_MAX], buf[512], cur[128];
     int first = 1;
-    /* Under SELinux enforcing the ADB root shell may not even look into
-     * /data/vendor: say so instead of reporting an empty state. */
-    P(p, TG_PATH_DATA_ROOT);
-    if (access(p, X_OK) < 0 && errno == EACCES)
-        return tgd_fail("cannot read %s (permission denied): SELinux is enforcing for this shell; "
-                        "the app and tg switch it to permissive for their session", TG_PATH_DATA_ROOT);
     printf("{\"ok\":true");
     first = 0;
     kv_str("tgd", TG_BUILD_VERSION, &first);
@@ -223,8 +207,7 @@ static int cmd_status(void) {
 
     P(p, TG_PATH_BOOT_RC);
     printf(",\"boot_start_installed\":%s", tgc_exists(p) ? "true" : "false");
-    /* null: not readable from this domain (the ADB shell under enforcing) */
-    printf(",\"boot_trigger\":%s", !boot_trigger_readable() ? "null" : boot_trigger_present() ? "true" : "false");
+    printf(",\"boot_trigger\":%s", boot_trigger_present() ? "true" : "false");
     PJ(p, TG_PATH_STATE, TG_FILE_ARMED);
     printf(",\"armed\":%s", tgc_exists(p) ? "true" : "false");
     PJ(p, TG_PATH_STATE, TG_FILE_DISABLED);
@@ -248,7 +231,7 @@ static int cmd_status(void) {
     kv_str("last_crash", buf[0] ? buf : NULL, &first);
     print_battery();
 
-    int running = tgd_session_running();
+    int running = tgc_session_running();
     printf(",\"session\":{\"running\":%s", running ? "true" : "false");
     read_trim(TG_PATH_RUN, TG_FILE_SESSION, buf, sizeof buf);
     printf(",\"info\":");
@@ -413,55 +396,57 @@ static int cmd_stop(void) {
     return ok();
 }
 
-/* ---- power: the session reboots, a shell may not ------------------------------------------ */
+/* ---- power: the session reboots or powers off, a shell may not ----------------------------- */
 
-/* Reboot the goggles. init owns sys.powerctl and refuses it to the ADB shell's domain (`su`:
- * "failed to set property"), so the running session asks: it stops like a normal stop (apps,
- * cores, the stock UI back), syncs, and then sets the property itself — measured on the goggles:
- * accepted from `dji_services`, init shuts down in order. Where that is refused or ignored, the
- * kernel's own trigger takes over (the one dji_sys' reboot uses too). Does not return. */
-void tgd_power_reboot(void) {
+/* Both only ask, 0 when taken; init's shutdown does the rest. init refuses sys.powerctl to the ADB
+ * shell's domain, not to the session's. */
+int tgd_power_reboot(void) {
     tgc_log('I', "tgd", "rebooting the goggles");
 #ifdef TG_HOST
-    return;                                   /* the host test: there is nothing to reboot */
-#endif
-    sync();
-    FILE *f = fopen("/proc/sysrq-trigger", "we");
-    if (f) { fputc('s', f); fclose(f); }      /* everything out before init's shutdown */
-#ifdef TG_HOST
-    int rc = -1;
+    return 0;
 #else
-    errno = 0;
-    int rc = __system_property_set("sys.powerctl", "reboot");   /* no exec: the property service's own check */
+    int rc = __system_property_set("sys.powerctl", "reboot");
+    if (rc) tgc_log('E', "tgd", "reboot: sys.powerctl refused: %d", rc);
+    return rc;
 #endif
-    tgc_log('I', "tgd", "sys.powerctl reboot: %d (%s)", rc, rc ? strerror(errno) : "accepted");
-    /* init shuts down in order (journal, mounts) when it takes it; a refused property (the
-     * session's domain may not hold it on every build) or an init that ignores it leaves the
-     * reboot to the kernel's own trigger, the one dji_sys uses. */
-    for (int i = 0; i < (rc == 0 ? 100 : 0); i++) tgc_sleep_ms(100);
-    tgc_log('W', "tgd", "init did not take sys.powerctl; /proc/sysrq-trigger b");
-    sync();                                   /* the log line above must survive the hard reset */
-    f = fopen("/proc/sysrq-trigger", "we");
-    if (f) { fputc('b', f); fclose(f); }
-    for (;;) tgc_sleep_ms(1000);
 }
 
-/* tgd power reboot: ask the running session (the request file it watches, like stop.req). */
+/* The power button's path: SysMode level 6 tells the power MCU to keep the unit off, then reboots.
+ * Never a kernel power-off: the MCU is not told and ignores the button until a 30 s press
+ * (measured 2026-12-01). */
+int tgd_power_off(void) {
+    tgc_log('I', "tgd", "powering the goggles off");
+#ifdef TG_HOST
+    return 0;
+#else
+    void *lib = dlopen("libsysmode_util.so", RTLD_NOW);
+    if (!lib) { tgc_log('E', "tgd", "power off: %s", dlerror()); return -1; }
+    int (*create)(void **, unsigned) = (int (*)(void **, unsigned))dlsym(lib, "sysmode_create_lpc_client_handle");
+    int (*set_level)(void *, unsigned, int) = (int (*)(void *, unsigned, int))dlsym(lib, "sysmode_set_system_power_level");
+    void *h = NULL;
+    int rc = create && set_level ? create(&h, 0xff) : -1;   /* 0xff: the id DJI's sysmode_client uses */
+    if (!rc) rc = set_level(h, 6, 30000);
+    if (rc) tgc_log('E', "tgd", "power off: SysMode refused: %d", rc);
+    return rc;
+#endif
+}
+
+/* tgd power reboot|off: ask the running session (the request file it watches, like stop.req). */
 static int cmd_power(const char *what) {
-    if (!what || strcmp(what, "reboot")) return tgd_fail("usage: tgd power reboot");
-    if (!tgd_session_running())
-        return tgd_fail("no session runs: the session reboots the goggles (init refuses sys.powerctl "
-                        "to this shell), so the mods have to be running");
-    char p[TGC_PATH_MAX];
-    PJ(p, TG_PATH_RUN, TG_FILE_POWER_REQ);
-    if (tgc_write_str(p, "reboot\n") < 0) return tgd_fail("cannot write %s: %s", p, strerror(errno));
-    return ok();
+    if (!what || (strcmp(what, "reboot") && strcmp(what, "off"))) return tgd_fail("usage: tgd power reboot|off");
+    int off = !strcmp(what, "off");
+    if (tgc_power_request(off) == 0) return ok();
+    if (errno == ESRCH)
+        return tgd_fail("no session runs: the session %s the goggles (init refuses sys.powerctl to this "
+                        "shell), so the mods have to be running",
+                        off ? "switches off" : "reboots");
+    return tgd_fail("cannot ask the session: %s", strerror(errno));
 }
 
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
           "           finalize|rollback|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
-          "           power reboot|config get|set <mod> [key=value ...]|journal <text>|version\n",
+          "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
           stderr);
 }
 

@@ -13,7 +13,9 @@ import { protoStatus } from "./genproto.ts";
 
 const API = 28;
 const ALLOWED_NEEDED = new Set(["libc.so", "libdl.so", "libm.so", "liblog.so"]);
-const BUDGET_BYTES = 1536 * 1024;   // code on /vendor per version, see docs/safety.md
+// code and assets on /vendor per version; tgd keeps the previous one too. fw 01.00.1600 has about
+// 84 MB free there, the bundled OSD font atlases are about 0.7 MB of this
+const BUDGET_BYTES = 3 * 1024 * 1024;
 
 export interface BuildResult {
   version: string;
@@ -117,9 +119,8 @@ export function modsForBuild<T extends { manifest: Manifest }>(
     (!opts.only || isCore(manifest.id) || opts.only.includes(manifest.id)));
 }
 
-/** The version a build gets: package.json's, plus TG_VERSION_SUFFIX when set (CI sets
- * `pr-<n>-<commit>` for pull requests, so a PR build never shares a version with a release or
- * with another push of the same PR). */
+/** The version a build gets: package.json's, plus TG_VERSION_SUFFIX when set (CI uses
+ * `pr-<n>-<commit>` and `dev-<commit>` to distinguish builds from releases and each other). */
 export function buildVersion(root: string): string {
   const base = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }).version;
   const suffix = process.env.TG_VERSION_SUFFIX?.trim();
@@ -175,15 +176,15 @@ export async function build(
 
   // runtime
   log("runtime");
-  compile("exe", device.files.tgd, [...expand(join(root, "device/runtime/tgd"), ["*.c"]), join(common, "tgc.c")]);
+  compile("exe", device.files.tgd, [...expand(join(root, "device/runtime/tgd"), ["*.c"]), join(common, "tgc.c")], { libs: ["dl"] });
   compile("lib", device.files.loader, [join(root, "device/runtime/loader/loader.c"), join(common, "tgc.c")], { libs: ["dl"] });
   compile("exe", device.files.usbd, [join(root, "device/runtime/usbd/usbd.c"), join(common, "tgc.c")]);
   const rcRel = device.files.boot_rc;
   checkBootRc(readFileSync(join(root, "device/runtime/boot/boot.rc"), "utf8"));
   copyFileSync(join(root, "device/runtime/boot/boot.rc"), join(stage, rcRel));
   files.set(rcRel, { local: join(stage, rcRel), mode: "0644", label: "file" });
-  // UI toolkit fonts (device/lib/ui, pre-rendered atlases), next to the runtime
-  for (const f of readdirSync(join(root, "device/lib/ui/font")).filter((n) => n.endsWith(".tgf")).sort()) {
+  // UI toolkit fonts (device/lib/ui, pre-rendered atlases), next to the runtime, with their licence
+  for (const f of readdirSync(join(root, "device/lib/ui/font")).filter((n) => n.endsWith(".tgf") || n === "OFL.txt").sort()) {
     const rel = `${device.files.ui_fonts}/${f}`;
     mkdirSync(dirname(join(stage, rel)), { recursive: true });
     copyFileSync(join(root, "device/lib/ui/font", f), join(stage, rel));
@@ -205,6 +206,11 @@ export async function build(
       const pb = join(root, "device/lib/nanopb");
       all.push(join(pb, "pb_common.c"), join(pb, "pb_encode.c"), join(pb, "pb_decode.c"));
       cflags.push("-I", pb);
+    }
+    if (unit.use?.includes("usbvideo")) {       // the USB video interface (PC Display, Screen Cast)
+      const uv = join(root, "device/lib/usbvideo");
+      all.push(join(uv, "usbvideo.c"));
+      cflags.push("-I", uv);
     }
     return [all, { ...unit, cflags, libs }];
   };

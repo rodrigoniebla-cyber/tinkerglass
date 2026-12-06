@@ -14,7 +14,10 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const TMP = mkdtempSync(join(tmpdir(), "wire-"));
 let bridge: ChildProcess | undefined;
 after(() => { bridge?.kill("SIGKILL"); rmSync(TMP, { recursive: true, force: true }); });
-const hasCc = spawnSync("gcc", ["--version"]).status === 0;
+// The bridge host build is Linux-specific (linux/input.h, SOCK_CLOEXEC);
+// on macOS gcc is a clang wrapper, so a mere `gcc --version` check passes
+// even when the compile cannot. Gate on both the compiler AND Linux.
+const hasCc = process.platform === "linux" && spawnSync("gcc", ["--version"]).status === 0;
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 
 // the expected bytes come from Google's protobuf encoder run on eyepiece-rpc.proto

@@ -19,23 +19,13 @@ export interface FirmwareInfo {
 }
 
 export function firmwareInfo(version: string | null): FirmwareInfo {
-  const fw = firmware.firmware as Record<string, {
-    status: string; adb_cmd_id: number; selinux_state: string[]; selinux_enforce_offset: number;
-    boot_start?: boolean; boot_start_note?: string;
-  }>;
+  const fw = firmware.firmware as Record<string, { status: string; boot_start?: boolean; boot_start_note?: string }>;
   const e = version ? fw[version] : undefined;
-  if (e)
-    return {
-      version, status: e.status === "supported" ? "supported" : "untested", latest: firmware.latest,
-      adbCmdId: e.adb_cmd_id, selinuxState: e.selinux_state, selinuxEnforceOffset: e.selinux_enforce_offset,
-      bootStart: e.boot_start === true, bootStartNote: e.boot_start_note,
-    };
-  // unknown firmware: every candidate address is still guarded by a signature check
-  const all = [...new Set(Object.values(fw).flatMap((x) => x.selinux_state))];
+  // the kernel and DUML values are one set for every firmware
   return {
-    version, status: "unknown", latest: firmware.latest, adbCmdId: firmware.unknown.adb_cmd_id,
-    selinuxState: all, selinuxEnforceOffset: 1, bootStart: firmware.unknown.boot_start === true,
-    bootStartNote: "untested firmware",
+    version, status: e ? (e.status === "supported" ? "supported" : "untested") : "unknown", latest: firmware.latest,
+    adbCmdId: firmware.adb_cmd_id, selinuxState: firmware.selinux_state, selinuxEnforceOffset: firmware.selinux_enforce_offset,
+    bootStart: e?.boot_start === true, bootStartNote: e ? e.boot_start_note : "untested firmware",
   };
 }
 
@@ -56,7 +46,7 @@ export const STAGE_TGD = `${device.paths.stage}/files/${device.files.tgd}`;
  *  ro.build.display.id as "a|b", so only the part before "|" counts), when ADB is
  *  already on and no DUML handshake told us the formal version. */
 export function firmwareFromBuild(build: string): string | null {
-  for (const [formal, e] of Object.entries(firmware.firmware as Record<string, { build: string }>))
+  for (const [formal, e] of Object.entries(firmware.firmware as Record<string, { build?: string }>))
     if (e.build === build.split("|")[0].trim()) return formal;
   return null;
 }

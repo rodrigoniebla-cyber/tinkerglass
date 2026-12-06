@@ -30,9 +30,7 @@ int tree_dir(const char *real, mode_t mode, const char *label, int create, int c
     struct stat st;
     if (lstat(real, &st) < 0) {
         if (errno != ENOENT) {
-            /* EACCES under enforcing: the dir has a label this domain may not stat */
-            snprintf(why, n, "cannot stat %s: %s%s", real, strerror(errno),
-                     errno == EACCES ? " (SELinux: wrong label for this domain?)" : "");
+            snprintf(why, n, "cannot stat %s: %s", real, strerror(errno));
             return -1;
         }
         if (!create || check_only) {

@@ -35,6 +35,14 @@ int tgc_rm_rf(const char *path);
 int tgc_fsync_dir(const char *dir);
 int tgc_copy_file(const char *src, const char *dst, mode_t mode);
 
+/* 1 if a session (tgd start/boot) currently holds the session lock. */
+int tgc_session_running(void);
+
+/* Ask the running session for a reboot, or (off) for the power button's power-off: it stops its
+ * part first, then does it (session.c). One request for `tgd power`, core.link and the settings
+ * app. 0 when asked; -1 with ESRCH when no session runs (only it may set sys.powerctl). */
+int tgc_power_request(int off);
+
 int64_t tgc_now_ms(void);        /* wall clock */
 int64_t tgc_mono_ms(void);       /* monotonic, includes suspend */
 void tgc_sleep_ms(int ms);

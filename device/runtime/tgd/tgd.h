@@ -28,13 +28,11 @@ void tgd_current_dir(char *out, int n);
 void tgd_build_id(char *out, int n);
 /* 1 while the vendor root is the RAM install tmpfs (install.c). */
 int tgd_is_ram(void);
-/* 1 if a session (tgd start/boot) currently holds the session lock. */
-int tgd_session_running(void);
 /* Ask a running session to stop and wait. 0 when stopped (or none ran). */
 int tgd_session_stop(int timeout_ms);
-/* Reboot the goggles from the session (init refuses sys.powerctl to a shell's domain).
- * Does not return. */
-void tgd_power_reboot(void);
+/* Ask for a reboot or the power button's power-off; 0 when taken. */
+int tgd_power_reboot(void);
+int tgd_power_off(void);
 /* How long the session may need to wait before stopping a dji_glasses (session.c). */
 long tgd_ui_settle_ms(void);
 /* How long a stop may take: a UI that just started settles first (up to tgd_ui_settle_ms),
@@ -72,6 +70,8 @@ void cores_finish(tgd_cores *s);  /* wait, kill what is left, run the IMU stoppe
 int cores_is_core(const char *base);  /* a core process' binary name (not an app of the menu) */
 
 int cmd_session(int boot, int detach);
+/* selinux.c: 0 when the kernel is permissive now, -1 (logged) otherwise */
+int selinux_boot_permissive(void);
 int cmd_commit(const char *stage, int ram);
 int cmd_finalize(void);
 int cmd_rollback(void);

@@ -7,13 +7,22 @@
 //
 // Skipped files keep `after` (cleanup of what the file made at import, e.g. its temp directory);
 // `before`, `beforeEach` and `afterEach` don't run, and every test or suite is one skipped entry.
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as node from "node:test";
 
 /** A C compiler for this machine (`cc`). */
 export const HAVE_CC = spawnSync("cc", ["--version"], { stdio: "ignore" }).status === 0;
 /** Device code built for the host needs Linux (SOCK_SEQPACKET, prctl, linux/input.h, FIFOs, /proc). */
 export const HAVE_LINUX_CC = HAVE_CC && process.platform === "linux";
+
+/** Compile `src` into `bin` with cc and these flags; with TG_ASAN=1 also under ASan and UBSan, so
+ *  that a read or write out of bounds aborts the program. Not by default: the ASan runtime of older
+ *  compilers (gcc 12, the container's) crashes at random at start-up ("AddressSanitizer:DEADLYSIGNAL"
+ *  without a report) on kernels that randomise mmap with 32 bits, as the CI runners do. */
+export function ccSanitized(bin: string, src: string, flags: string[]): void {
+  const asan = process.env.TG_ASAN === "1" ? ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] : [];
+  execFileSync("cc", [...asan, ...flags, "-o", bin, src]);
+}
 
 type Gate = Pick<typeof node, "test" | "describe" | "before" | "after" | "beforeEach" | "afterEach">;
 

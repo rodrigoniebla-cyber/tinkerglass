@@ -59,18 +59,23 @@ export interface Plan {
   bootStart: boolean;       // arm boot start after the install
 }
 
-/** One line per menu entry: id, priority, label, subtitle, icon, run, args. */
+/** One line per menu entry: id, priority, label, subtitle, icon, run, args, parent, group.
+ * The last two are optional for backward compat; a group row leaves run and args empty. */
 export function menuText(mods: BundleMod[]): string {
   const clean = (s: string) => s.replace(/[\t\r\n]/g, " ").trim();
   const rows: { prio: number; line: string }[] = [];
   for (const m of mods) {
     const root = modRoot(m.manifest.id);
     (m.manifest.menu ?? []).forEach((e, i) => {
+      const id = e.group && e.id ? `${m.manifest.id}.${e.id}` : `${m.manifest.id}.${i}`;
+      const parent = e.parent ? `${m.manifest.id}.${e.parent}` : "";
+      const run = e.group ? "" : `${root}/bin/${e.run}`;
+      const args = e.group ? "" : (e.args ?? []).join(" ");
       rows.push({
         prio: e.priority ?? 500,
         line: [
-          `${m.manifest.id}.${i}`, String(e.priority ?? 500), clean(e.label), clean(e.subtitle ?? ""),
-          e.icon ? `${root}/${e.icon}` : "", `${root}/bin/${e.run}`, (e.args ?? []).join(" "),
+          id, String(e.priority ?? 500), clean(e.label), clean(e.subtitle ?? ""),
+          e.icon ? `${root}/${e.icon}` : "", run, args, parent, e.group ? "1" : "0",
         ].join("\t"),
       });
     });
@@ -184,29 +189,58 @@ export interface Update {
   selection: string[];
 }
 
-/** What an update to `bundle` would change on the goggles, or null when they already run it.
- * An update is a full install of the installed mods (a new version directory, verified and
- * switched as a whole), so it never leaves a half-updated mix behind. Besides tinkerglass'
- * version, every installed mod's version counts: a mod may change in a build that keeps
- * tinkerglass' version. */
+/** Order of two versions (`1.2.3`, `1.2.3-pre`): numeric parts compared as numbers, a pre-release
+ * below its release. Two different pre-release suffixes of the same release (PR builds carry a
+ * commit hash) have no order and compare as 0. Returns <0, 0 or >0. */
+export function compareVersions(a: string, b: string): number {
+  const split = (v: string) => { const i = v.indexOf("-"); return i < 0 ? [v, ""] : [v.slice(0, i), v.slice(i + 1)]; };
+  const [an, ap] = split(a), [bn, bp] = split(b);
+  const ax = an.split("."), bx = bn.split(".");
+  for (let i = 0; i < Math.max(ax.length, bx.length); i++) {
+    const x = Number(ax[i] ?? 0), y = Number(bx[i] ?? 0);
+    if (Number.isNaN(x) || Number.isNaN(y)) { const c = (ax[i] ?? "").localeCompare(bx[i] ?? ""); if (c) return c; continue; }
+    if (x !== y) return x - y;
+  }
+  if (ap === bp) return 0;
+  if (!ap) return 1;
+  if (!bp) return -1;
+  return 0;
+}
+
+/** What an update to `bundle` would change on the goggles, or null when they already run it or
+ * run something newer. An update is a full install of the installed mods (a new version
+ * directory, verified and switched as a whole), so it never leaves a half-updated mix behind.
+ * Besides tinkerglass' version, every installed mod's version counts: a mod may change in a build
+ * that keeps tinkerglass' version. A bundle with an older tinkerglass version, or with the same
+ * version and an older mod or core module, is not offered: that would be a downgrade. */
 export function updateFor(
   installed: { version?: string; mods?: { id: string; version: string; kind: "core" | "mod" }[] } | null,
   bundle: Bundle,
 ): Update | null {
   if (!installed?.version) return null;
+  const from = installed.version, to = bundle.meta.version;
+  const order = compareVersions(to, from);
+  if (order < 0) return null;
   const byId = new Map(bundle.meta.mods.map((m) => [m.manifest.id, m.manifest]));
   const changed: ModChange[] = [];
   const gone: string[] = [];
   const selection: string[] = [];
   let core = false;
+  let older = false;
   for (const m of installed.mods ?? []) {
     const b = byId.get(m.id);
-    if (m.kind === "core" || isCore(m.id)) { if (b?.version !== m.version) core = true; continue; }
+    if (m.kind === "core" || isCore(m.id)) {
+      if (b?.version !== m.version) { core = true; if (b && compareVersions(b.version, m.version) < 0) older = true; }
+      continue;
+    }
     if (!b) { gone.push(m.id); continue; }
     selection.push(m.id);
-    if (b.version !== m.version) changed.push({ id: m.id, name: b.name, from: m.version, to: b.version });
+    if (b.version !== m.version) {
+      if (compareVersions(b.version, m.version) < 0) older = true;
+      changed.push({ id: m.id, name: b.name, from: m.version, to: b.version });
+    }
   }
-  const from = installed.version, to = bundle.meta.version;
+  if (order === 0 && older) return null;
   if (from === to && !changed.length && !core && !gone.length) return null;
   return { from, to, changed, core, gone, selection };
 }

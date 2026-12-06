@@ -83,12 +83,13 @@ test("formatting", () => {
   assert.equal(bytes(3_200_000), "3.2 MB");
 });
 
-test("firmware warning: whenever connected goggles run anything but the tested firmware", () => {
+test("firmware warning: whenever connected goggles run anything but the tested firmware, or stay enforcing", () => {
   assert.equal(firmwareWarning(firmwareInfo("01.00.1600"), true), null);
   assert.match(firmwareWarning(firmwareInfo("01.00.1500"), true)!.title, /Untested firmware 01\.00\.1500/);
   assert.match(firmwareWarning(firmwareInfo(null), true)!.title, /Unknown firmware/);
   assert.equal(firmwareWarning(firmwareInfo("01.00.1500"), false), null, "not connected: no warning");
   assert.equal(firmwareWarning(null, true), null, "not read yet");
+  assert.match(firmwareWarning(firmwareInfo("01.00.1600"), true, "SELinux stays enforcing: …")!.title, /SELinux stays enforcing/);
 });
 
 test("a restart (no steps from the core) moves on with the session's phase", () => {
@@ -104,4 +105,16 @@ test("firmware from the build: the control link's 'version|display id' resolves 
   assert.equal(firmwareFromBuild("10.00.67.17"), "01.00.1600");
   assert.equal(firmwareFromBuild("10.00.67.17|anything"), "01.00.1600");
   assert.equal(firmwareFromBuild("10.00.67.99|anything"), null);
+  assert.equal(firmwareFromBuild(""), null, "the entries without a known build match nothing");
+});
+
+test("untested and unknown firmware: the 1600 ADB and SELinux values, no boot start", () => {
+  for (const [v, status] of [["01.00.0900", "untested"], ["01.00.1500", "untested"], ["01.00.9999", "unknown"]]) {
+    const fw = firmwareInfo(v);
+    assert.equal(fw.status, status);
+    assert.equal(fw.adbCmdId, 100);
+    assert.deepEqual(fw.selinuxState, ["0x17b6648", "0x17e6888"]);
+    assert.equal(fw.selinuxEnforceOffset, 1);
+    assert.equal(fw.bootStart, false);
+  }
 });

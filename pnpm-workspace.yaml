@@ -1,3 +1,4 @@
 allowBuilds:
+  "@bufbuild/buf": false
   esbuild: true
   usb: true

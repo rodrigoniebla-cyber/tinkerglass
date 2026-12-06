@@ -174,6 +174,23 @@ int tgc_copy_file(const char *src, const char *dst, mode_t mode) {
     return rc;
 }
 
+int tgc_session_running(void) {
+    char p[TGC_PATH_MAX];
+    tgc_join(p, sizeof p, TG_PATH_RUN, "session.lock");
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    int running = flock(fd, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK;
+    close(fd);
+    return running;
+}
+
+int tgc_power_request(int off) {
+    char p[TGC_PATH_MAX];
+    if (!tgc_session_running()) { errno = ESRCH; return -1; }
+    tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_POWER_REQ);
+    return tgc_write_str(p, off ? "off\n" : "reboot\n") < 0 ? -1 : 0;
+}
+
 /* ---- time ----------------------------------------------------------------- */
 
 int64_t tgc_now_ms(void) {

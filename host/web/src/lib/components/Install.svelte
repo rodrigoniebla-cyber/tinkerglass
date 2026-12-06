@@ -4,6 +4,7 @@
   // PR previews, where it comes first.
   import { app } from "#web/app.svelte.ts";
   import { isCore, type Manifest } from "#core/manifest.ts";
+  import { IS_DEV } from "#web/site.ts";
   import Icon, { type IconName } from "./Icon.svelte";
 
   const mods = $derived(
@@ -57,7 +58,7 @@
     </div>
     <p class="muted">
       {#if app.tryDefault}
-        This is a preview of unreviewed code. "Try" runs it until the goggles restart; nothing stays on them.
+        {IS_DEV ? "This development build may be unstable." : "This is a preview of unreviewed code."} "Try" runs it until the goggles restart; nothing stays on them.
       {:else if reinstall}
         The goggles' menu restarts once with the new choice. Your settings stay.
       {:else}

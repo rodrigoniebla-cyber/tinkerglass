@@ -5,8 +5,9 @@ import { Adb, AdbDaemonTransport } from "@yume-chan/adb";
 import AdbWebCredentialStore from "@yume-chan/adb-credential-web";
 import { AdbDaemonWebUsbDevice, AdbDaemonWebUsbDeviceManager } from "@yume-chan/adb-daemon-webusb";
 import { ReadableStream } from "@yume-chan/stream-extra";
-import { device as contract } from "#core/contract.ts";
+import { device as contract, type FirmwareInfo } from "#core/contract.ts";
 import { parseRc, sleep, wrapRc, type Device, type ShellResult } from "#core/device.ts";
+import { connected } from "#core/selinux.ts";
 
 const filters = [{ vendorId: contract.usb.vid }];
 
@@ -45,6 +46,9 @@ export class WebAdbDevice implements Device {
   adb: Adb;
   /** the goggles' USBDevice (ya-webadb has claimed only the ADB interface of it) */
   usb: USBDevice;
+  /** set by selinux.ts `connected` */
+  firmware!: FirmwareInfo;
+  permissive = true;
 
   private constructor(adb: Adb, serial: string, usb: USBDevice) {
     this.adb = adb;
@@ -57,7 +61,9 @@ export class WebAdbDevice implements Device {
     let d = await grantedAdbDevice();
     if (!d && pick) d = await manager().requestDevice({ filters });
     if (!d) throw new Error("no goggles in ADB mode");
-    return new WebAdbDevice(await open(d), d.serial, d.raw);
+    const dev = new WebAdbDevice(await open(d), d.serial, d.raw);
+    await connected(dev);
+    return dev;
   }
 
   async sh(cmd: string): Promise<ShellResult> {
@@ -96,13 +102,15 @@ export class WebAdbDevice implements Device {
     }
   }
 
-  /** After the goggles re-enumerated: the device stays granted, so no click. */
+  /** After the goggles re-enumerated or rebooted: the device stays granted, so no click. */
   async reconnect(): Promise<void> {
     try { await this.adb.close(); } catch { /* already gone */ }
     for (let i = 0; i < 10; i++) {
       const d = await grantedAdbDevice();
       if (d) {
-        try { this.adb = await open(d); this.usb = d.raw; return; } catch { /* still settling */ }
+        try { this.adb = await open(d); this.usb = d.raw; } catch { await sleep(1000); continue; /* still settling */ }
+        await connected(this);
+        return;
       }
       await sleep(1000);
     }

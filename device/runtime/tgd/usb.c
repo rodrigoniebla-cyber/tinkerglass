@@ -65,9 +65,9 @@ int usb_mode_active(void) {
     char udc[64] = "", state[PROP_MAX] = "";
     plat_prop_get("sys.usb.state", state, sizeof state);
     if (strcmp(state, TG_USB_CONFIG_MODE)) return 0;
-    /* the ADB shell may not read configfs under enforcing: then the state alone */
-    if (tgc_read(GADGET_UDC, udc, sizeof udc) < 0) return 1;
-    return udc[0] && udc[0] != '\n';
+    char p[TGC_PATH_MAX];
+    P(p, GADGET_UDC);
+    return tgc_read(p, udc, sizeof udc) > 0 && udc[0] != '\n';
 }
 
 /* Has init parsed boot.rc? A boot start did (ctl.loadrc); a host session may not have. The rc

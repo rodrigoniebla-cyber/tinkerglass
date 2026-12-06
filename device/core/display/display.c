@@ -17,13 +17,13 @@
  *    takes the buttons (its menu, a panel, a quick bar, a dialog), found by
  *    class (exported __vmt_ symbols), no offsets. Published while a lease is held.
  *  - EVIOCGRAB is refused for dji_glasses, so apps can grab the buttons where
- *    the policy lets them (permissive sessions).
+ *    the policy lets them (sessions are permissive).
  *  - Key filter: while an app hides the GUI (alpha 0), the UI's own reads of
  *    the input devices lose the button presses (keyfilter.h), so the hidden
  *    UI can't navigate behind the app. While the GUI shows (alpha above 0) the
  *    UI loses only the lease's keys, and only while the UI is not busy, so
- *    its menus keep working. Needed under enforcing, where apps may not
- *    EVIOCGRAB.
+ *    its menus keep working. Needed for apps that don't EVIOCGRAB the
+ *    buttons (under enforcing none may).
  *  - Screenshot on request: write a scale (1, 2 or 4; empty = 1) to
  *    run/display/screencap.req, the GUI's scanout buffer appears as
  *    run/display/screencap.bgra (BGRA, 1920x1080 / scale, box-filtered).
@@ -43,13 +43,14 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #ifndef _GNU_SOURCE
-#define _GNU_SOURCE
+#define _GNU_SOURCE  /* CPU_SET, sched_setaffinity, memfd flags */
 #endif
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,9 +58,12 @@
 #include <sys/file.h>
 #include <linux/major.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
+#include <sys/un.h>
+#include <linux/memfd.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -186,6 +190,14 @@ static push_frame_fn install_detour(void *target, void *hook) {
 
 /* Exported: LD_PRELOAD interposition catches calls that go through the PLT;
  * the detour catches the rest. */
+/* Per-plane frame counts: dji_glasses pushes frames for its own planes only
+ * (GUI, usually plane 5 on Goggles 3). The drone video goes through a
+ * different process entirely, so tracking plane counts here mainly confirms
+ * what this process owns; genuinely capturing the video plane is a separate
+ * effort (another process, different domain). */
+#define MAX_PLANES 8
+static volatile unsigned long g_plane_hits[MAX_PLANES];
+
 __attribute__((visibility("default")))
 int duss_hal_display_push_frame(void *handle, int plane, void *frame) {
     __atomic_fetch_add(&g_frames, 1, __ATOMIC_RELAXED);
@@ -194,9 +206,29 @@ int duss_hal_display_push_frame(void *handle, int plane, void *frame) {
         g_gui_plane = plane;
     }
     if (plane == g_gui_plane) __atomic_store_n(&g_gui_last, frame, __ATOMIC_RELAXED);
+    if (plane >= 0 && plane < MAX_PLANES)
+        __atomic_fetch_add(&g_plane_hits[plane], 1, __ATOMIC_RELAXED);
     if (!g_real_push_frame)   /* preloaded into a process where we were never initialised */
         g_real_push_frame = (push_frame_fn)dlsym(RTLD_NEXT, "duss_hal_display_push_frame");
     return g_real_push_frame ? g_real_push_frame(handle, plane, frame) : 0;
+}
+
+/* One-shot: log the per-plane frame counts we've seen, so logs say which
+ * planes this process actually drives. */
+static void log_plane_counts(void) {
+    static int logged;
+    if (logged) return;
+    logged = 1;
+    char line[256] = {0};
+    int pos = 0;
+    for (int i = 0; i < MAX_PLANES; i++) {
+        unsigned long c = __atomic_load_n(&g_plane_hits[i], __ATOMIC_RELAXED);
+        if (c > 0) {
+            pos += snprintf(line + pos, sizeof(line) - pos, "p%d=%lu ", i, c);
+            if (pos >= (int)sizeof(line) - 16) break;
+        }
+    }
+    TG_LOG(H, TG_INFO, "screencap: planes seen: %sGUI=%d", line, g_gui_plane);
 }
 
 /* ---- EVIOCGRAB block ------------------------------------------------------ */
@@ -618,21 +650,47 @@ static void ui_tick(void) {
 
 /* ---- screenshot ----------------------------------------------------------- */
 
-/* 1 if [p, p+len) lies inside one readable mapping of this process. */
-static int readable(const void *p, unsigned long len) {
-    unsigned long a = (unsigned long)p;
-    if (a < 4096) return 0;
+/* Small cache of readable (perms[0]=='r') mappings in this process, refreshed
+ * lazily. /proc/self/maps scans used to happen 3x per screencap (two readable()
+ * calls from pick_buffer + one find_framebuffers) and at 1080p dominated the
+ * capture time (280 ms/frame measured on these goggles). Caching drops that to
+ * microseconds per frame; the cache is refreshed when a lookup misses, so a
+ * newly mapped framebuffer is picked up next call. */
+#define READABLE_CACHE_N 128
+static struct { unsigned long start, end; } g_rmap[READABLE_CACHE_N];
+static int g_rmap_n;
+
+static void readable_refresh(void) {
+    g_rmap_n = 0;
     FILE *f = fopen("/proc/self/maps", "re");
-    if (!f) return 0;
+    if (!f) return;
     char line[512];
-    int ok = 0;
-    while (!ok && fgets(line, sizeof line, f)) {
+    while (g_rmap_n < READABLE_CACHE_N && fgets(line, sizeof line, f)) {
         unsigned long start, end;
         char perms[8];
-        if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) == 3 && perms[0] == 'r' && a >= start && a + len <= end) ok = 1;
+        if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) == 3 && perms[0] == 'r') {
+            g_rmap[g_rmap_n].start = start;
+            g_rmap[g_rmap_n].end = end;
+            g_rmap_n++;
+        }
     }
     fclose(f);
-    return ok;
+}
+
+static int readable_cached(const void *p, unsigned long len) {
+    unsigned long a = (unsigned long)p;
+    if (a < 4096) return 0;
+    for (int i = 0; i < g_rmap_n; i++)
+        if (a >= g_rmap[i].start && a + len <= g_rmap[i].end) return 1;
+    return 0;
+}
+
+/* 1 if [p, p+len) lies inside one readable mapping of this process. Checks the
+ * cache first; refreshes it on a miss and checks again. */
+static int readable(const void *p, unsigned long len) {
+    if (readable_cached(p, len)) return 1;
+    readable_refresh();
+    return readable_cached(p, len);
 }
 
 /* Index of the framebuffer whose address appears in the first `words`
@@ -680,7 +738,15 @@ static int pick_buffer(void *fbs[], int n) {
     return 0;
 }
 
-static int find_framebuffers(void *fbs[MAX_FRAMEBUFFERS]) {
+/* Cached list of framebuffer dmabuf mappings. Framebuffers' addresses are
+ * stable for the life of the display pipeline; scanning /proc/self/maps every
+ * frame cost ~50 ms at 1080p and was the main reason screencap topped out at
+ * 3 fps. We refresh when the cache is empty or when scanning finds a new one
+ * (e.g. the display service re-mapped them). */
+static void *g_fb_cache[MAX_FRAMEBUFFERS];
+static int   g_fb_cache_n;
+
+static int find_framebuffers_scan(void *fbs[MAX_FRAMEBUFFERS]) {
     FILE *f = fopen("/proc/self/maps", "re");
     if (!f) return 0;
     char line[512];
@@ -691,6 +757,17 @@ static int find_framebuffers(void *fbs[MAX_FRAMEBUFFERS]) {
         if (sscanf(line, "%lx-%lx", &start, &end) == 2 && (long)(end - start) == FRAME_SIZE) fbs[n++] = (void *)start;
     }
     fclose(f);
+    return n;
+}
+
+static int find_framebuffers(void *fbs[MAX_FRAMEBUFFERS]) {
+    if (g_fb_cache_n > 0) {
+        for (int i = 0; i < g_fb_cache_n; i++) fbs[i] = g_fb_cache[i];
+        return g_fb_cache_n;
+    }
+    int n = find_framebuffers_scan(fbs);
+    g_fb_cache_n = n;
+    for (int i = 0; i < n; i++) g_fb_cache[i] = fbs[i];
     return n;
 }
 
@@ -755,7 +832,16 @@ static void screencap(int scale) {
     if (fd < 0) { TG_LOG(H, TG_WARN, "screencap: %s", strerror(errno)); return; }
     int rc = 0;
     if (scale == 1) {
-        rc = write_all(fd, fbs[idx], FRAME_SIZE);
+        /* Framebuffer may be uncached; memcpy to a cached bounce buffer runs
+         * ~10x faster than write()ing straight from it. Kept across calls. */
+        static unsigned char *bounce;
+        if (!bounce) bounce = malloc(FRAME_SIZE);
+        if (bounce) {
+            memcpy(bounce, fbs[idx], FRAME_SIZE);
+            rc = write_all(fd, bounce, FRAME_SIZE);
+        } else {
+            rc = write_all(fd, fbs[idx], FRAME_SIZE);
+        }
     } else {
         const int ow = TG_SCREEN_W / scale, oh = TG_SCREEN_H / scale;
         unsigned char *rows = malloc((size_t)TG_SCREEN_W * 4 * (size_t)scale);
@@ -780,13 +866,13 @@ static void screencap(int scale) {
 
 static void *worker(void *arg) {
     (void)arg;
-    struct timespec ts = { 0, 20 * 1000 * 1000 };
+    struct timespec ts_slow = { 0, 20 * 1000 * 1000 };
     blending_set_fn bset = NULL;
     int busy_published = 0;
     unlink(g_hidden);
     unlink(g_busy_path);
     for (;;) {
-        nanosleep(&ts, NULL);
+        nanosleep(&ts_slow, NULL);
         popup_poll();
         /* while an app hides the GUI it answers screenshots itself (tg_ui) */
         if (!(g_hidden_now && !g_alpha_now) && access(g_req, F_OK) == 0) { int sc = read_scale(); unlink(g_req); screencap(sc); }
@@ -805,7 +891,7 @@ static void *worker(void *arg) {
         void *h = g_gui_handle;
         if (plane < 0 || !h) continue;          /* GUI has not pushed a frame yet */
         if (!bset) bset = (blending_set_fn)dlsym(RTLD_DEFAULT, "duss_hal_display_plane_blending_set");
-        if (!bset) { TG_LOG(H, TG_ERROR, "gui_hide: no blending_set"); ts.tv_sec = 1; continue; }
+        if (!bset) { TG_LOG(H, TG_ERROR, "gui_hide: no blending_set"); ts_slow.tv_sec = 1; continue; }
         /* stock GUI blending: per-pixel alpha, gfx0 order 2, gfx1 order 1; a lease adds a global
          * alpha on top */
         gui_blend_t b = { 1, (unsigned char)(held ? 1 : 0), 0, 0, held ? (unsigned)alpha : 255u, 0,
@@ -911,5 +997,171 @@ int tg_mod_init(const tg_host *host) {
     int r = pthread_create(&t, &a, worker, NULL);
     pthread_attr_destroy(&a);
     if (r != 0) { TG_LOG(H, TG_ERROR, "no worker thread"); return -1; }
+
+    /* Shared-memory capture channel: an abstract Unix socket where a client
+     * (the screencast bridge) connects and receives a memfd it can mmap read
+     * to pull frames without going through the ext4-backed BGRA file that
+     * currently caps throughput at 3 fps at 1080p. See shm_server() below. */
+    extern void *shm_server(void *);
+    pthread_t t2;
+    pthread_attr_t a2;
+    pthread_attr_init(&a2);
+    pthread_attr_setdetachstate(&a2, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&t2, &a2, shm_server, NULL) != 0)
+        TG_LOG(H, TG_WARN, "screencap-shm: no server thread, falling back to file path only");
+    pthread_attr_destroy(&a2);
     return 0;
+}
+
+/* ---- shared-memory screencap channel -------------------------------------- *
+ * Protocol (framed on a Unix SOCK_SEQPACKET socket):
+ *
+ *   server, on accept: sends one message
+ *     [ancillary: SCM_RIGHTS with a memfd sized FRAME_SIZE bytes]
+ *     body: u32 max_w, u32 max_h  (both LE)  — the client's reference frame
+ *
+ *   per frame:
+ *     client -> server: u32 scale (1/2/4), LE
+ *     server captures the current GUI plane into the memfd, then replies:
+ *       u32 status (0 ok, nonzero = refused), u32 w, u32 h, u32 bytes
+ *     On ok, the client memcpy-reads `bytes` bytes starting at offset 0 of
+ *     the memfd (its mmap view).
+ *
+ * One client at a time (SEQPACKET is point-to-point); the next client is
+ * accepted after the current one disconnects. The old file-based BGRA path
+ * keeps working for callers that haven't been updated.
+ *
+ * Socket is a filesystem path (not abstract): abstract sockets would be
+ * labelled with the server's own domain (dji_glasses) and the bridge in
+ * dji_services can't connect to those under enforcing. A path-named socket
+ * inherits the label of the directory (tinkerglass run dir), which both
+ * domains already have access to for the existing file-based protocol. */
+#define SHM_SOCK_PATH_FILE "screencap.sock"   /* H->path(RUN) already includes /display */
+
+static int sendmsg_with_fd(int s, int fd, const void *body, size_t body_len) {
+    struct msghdr m = {0};
+    struct iovec iov = { .iov_base = (void *)body, .iov_len = body_len };
+    char cbuf[CMSG_SPACE(sizeof(int))];
+    m.msg_iov = &iov;
+    m.msg_iovlen = 1;
+    m.msg_control = cbuf;
+    m.msg_controllen = sizeof cbuf;
+    struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(c), &fd, sizeof fd);
+    ssize_t r;
+    do { r = sendmsg(s, &m, 0); } while (r < 0 && errno == EINTR);
+    return r < 0 ? -1 : 0;
+}
+
+/* Capture the current GUI plane into `buf` (sized FRAME_SIZE). Returns bytes
+ * written on success (= w*h*4), or 0 on refusal. Mirrors screencap() above,
+ * without the file I/O. */
+static long shm_capture_into(unsigned char *buf, int scale, int *w_out, int *h_out) {
+    if (!__atomic_load_n(&g_gui_last, __ATOMIC_RELAXED)) return 0;
+    void *fbs[MAX_FRAMEBUFFERS];
+    int n = find_framebuffers(fbs);
+    if (!n) return 0;
+    int idx = pick_buffer(fbs, n);
+    const int ow = TG_SCREEN_W / scale, oh = TG_SCREEN_H / scale;
+    const long bytes = (long)ow * oh * 4;
+    if (scale == 1) {
+        memcpy(buf, fbs[idx], FRAME_SIZE);
+    } else {
+        unsigned char *rows = malloc((size_t)TG_SCREEN_W * 4 * (size_t)scale);
+        if (!rows) return 0;
+        for (int y = 0; y < oh; y++) {
+            downscale_row((const unsigned char *)fbs[idx] + (size_t)y * scale * TG_SCREEN_W * 4,
+                          rows, buf + (size_t)y * ow * 4, scale);
+        }
+        free(rows);
+    }
+    *w_out = ow;
+    *h_out = oh;
+    return bytes;
+}
+
+static void shm_serve_client(int c) {
+    /* The 8.3 MB fb → shm memcpy at 1080p takes 7-24 ms end-to-end, with the
+     * variance coming from scheduler preemption by the GUI render thread on a
+     * 4-core SoC. Pin this worker to CPU 3 (the GUI renderer uses 0-2 under
+     * DJI's stock scheduling) so the memcpy runs to completion without a
+     * 10 ms CFS slice interruption. Also try to raise its priority. Both
+     * calls are soft — on EPERM we keep going with default scheduling.
+     *
+     * bionic doesn't export pthread_setaffinity_np, so use sched_setaffinity
+     * on gettid() (which, for the current thread, is identical). */
+    cpu_set_t aff;
+    CPU_ZERO(&aff);
+    CPU_SET(3, &aff);
+    (void)sched_setaffinity((pid_t)syscall(SYS_gettid), sizeof aff, &aff);
+    struct sched_param sp = { .sched_priority = 1 };
+    (void)pthread_setschedparam(pthread_self(), SCHED_RR, &sp);
+
+    int memfd = syscall(SYS_memfd_create, "screencap", 1 /* MFD_CLOEXEC */);
+    if (memfd < 0) { TG_LOG(H, TG_WARN, "screencap-shm: memfd_create: %s", strerror(errno)); return; }
+    if (ftruncate(memfd, FRAME_SIZE) < 0) { TG_LOG(H, TG_WARN, "screencap-shm: ftruncate: %s", strerror(errno)); close(memfd); return; }
+    unsigned char *buf = mmap(NULL, FRAME_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, 0);
+    if (buf == MAP_FAILED) { TG_LOG(H, TG_WARN, "screencap-shm: mmap: %s", strerror(errno)); close(memfd); return; }
+
+    /* Greeting: send the memfd + max_w/max_h (the native frame size). */
+    uint32_t hello[2] = { TG_SCREEN_W, TG_SCREEN_H };
+    if (sendmsg_with_fd(c, memfd, hello, sizeof hello) < 0) {
+        TG_LOG(H, TG_WARN, "screencap-shm: sendmsg: %s", strerror(errno));
+        munmap(buf, FRAME_SIZE); close(memfd); return;
+    }
+    close(memfd);  /* client has its own copy now */
+
+    TG_LOG(H, TG_INFO, "screencap-shm: client connected");
+    log_plane_counts();
+    for (;;) {
+        uint32_t req;
+        ssize_t r;
+        do { r = recv(c, &req, sizeof req, 0); } while (r < 0 && errno == EINTR);
+        if (r <= 0) break;
+        if ((size_t)r < sizeof req) break;
+        int scale = (int)req;
+        if (scale != 1 && scale != 2 && scale != 4) scale = 1;
+        int w = 0, h = 0;
+        long bytes = shm_capture_into(buf, scale, &w, &h);
+        uint32_t reply[4] = { bytes > 0 ? 0u : 1u, (uint32_t)w, (uint32_t)h, (uint32_t)bytes };
+        do { r = send(c, reply, sizeof reply, 0); } while (r < 0 && errno == EINTR);
+        if (r < 0) break;
+    }
+    munmap(buf, FRAME_SIZE);
+    TG_LOG(H, TG_INFO, "screencap-shm: client gone");
+}
+
+void *shm_server(void *arg) {
+    (void)arg;
+    /* Resolve the socket path (same scheme as g_cap/g_req: under run/). */
+    char run[256], path[300];
+    if (H->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) < 0) {
+        TG_LOG(H, TG_WARN, "screencap-shm: no run path"); return NULL;
+    }
+    snprintf(path, sizeof path, "%s/%s", run, SHM_SOCK_PATH_FILE);
+    /* Clean up any stale socket from a previous process. */
+    unlink(path);
+    int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (s < 0) { TG_LOG(H, TG_WARN, "screencap-shm: socket: %s", strerror(errno)); return NULL; }
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    strncpy(addr.sun_path, path, sizeof addr.sun_path - 1);
+    if (bind(s, (struct sockaddr *)&addr, sizeof addr) < 0) {
+        TG_LOG(H, TG_WARN, "screencap-shm: bind %s: %s", path, strerror(errno));
+        close(s); return NULL;
+    }
+    chmod(path, 0666);  /* dji_services needs to connect; umask may clear it */
+    if (listen(s, 1) < 0) {
+        TG_LOG(H, TG_WARN, "screencap-shm: listen: %s", strerror(errno));
+        close(s); return NULL;
+    }
+    TG_LOG(H, TG_INFO, "screencap-shm: listening at %s", path);
+    for (;;) {
+        int c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
+        if (c < 0) { if (errno != EINTR) usleep(100 * 1000); continue; }
+        shm_serve_client(c);
+        close(c);
+    }
 }

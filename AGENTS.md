@@ -42,16 +42,16 @@ pnpm typecheck               # host TypeScript
 cd host/web && npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.json
 (cd host/web && ../../node_modules/.bin/tsc -p src/service-worker/tsconfig.json)  # the service worker
 # with goggles (these change the goggles' state: install, push, start, stop, key, config)
-./tg adb                     # root ADB over USB (DUML); SELinux unchanged
+./tg adb                     # root ADB over USB (DUML); every ADB connection makes SELinux permissive
 ./tg status | ./tg doctor (tools + goggles) | ./tg dev snap [--scale=2]
 ./tg logs --all --since=session --grep=<regex>   # one timeline: tinkerglass, bridge (B), kernel (K)
 ./tg dev key DOWN OK --snap=ui.png   # press buttons, then screenshot (look at it to see the UI)
 ./tg dev open pcdisplay              # start a mod's app as a menu tap does (no key sequences)
-./tg dev shell [--permissive] <cmd>  # stderr and exit code shown; --permissive: short window
+./tg dev shell <cmd>                 # stderr and exit code shown
 ./tg dev push [mod...] [--pr=<n>] # RAM install of the working tree or a PR bundle (reboot undoes it)
 ./tg start [--full] | ./tg stop | ./tg config <mod> key=value | ./tg boot on|off|never | ./tg dev usb on|off
 # sessions run exactly as at boot (same core code in tg and the app): dji_services, SELinux
-# enforcing; push/install/start list the boot domain's denials; --permissive keeps it permissive
+# permissive
 ```
 
 ## Dev loop for a mod
@@ -73,18 +73,18 @@ cd host/web && npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.jso
 | SvelteKit needs TypeScript 6 | don't upgrade `typescript` to 7 |
 | A mod interposing `open`/`openat` etc. | build it with `"cflags": ["-U_FORTIFY_SOURCE"]` (bionic's fortify overloads clash) |
 | `EP_VERSION` | is the PC Display wire protocol version; the build version is `TG_BUILD_VERSION` |
+| Control protocol (`contract/tinkerglass-control.proto`) | change the schema, then `./tg dev proto`: regenerates nanopb (`device/core/link/gen`) and ts-proto (`host/core/src/gen`, via buf from `node_modules`, no protoc); never edit `gen/` |
 | PC Display bridge protocol | the schema is eyepiece-pc's `contract/eyepiece-rpc.proto`: change it there, then `./tg dev proto --from=<eyepiece-pc checkout>` (copies it to `mods/pcdisplay/eyepiece-rpc.proto`, regenerates `bridge/gen`; needs `pip install nanopb==0.4.9.1 grpcio-tools`); never edit `bridge/gen`. Bridge host tests: `bash mods/pcdisplay/bridge/tests/run.sh` (Linux, gcc) |
 | Mods in `dji_glasses` | no constructors (init in `tg_mod_init`), no blocking on UI threads, children must not inherit `LD_PRELOAD` |
 | `dji_glasses`' children inherit `LD_PRELOAD` | exported hooks must resolve the real function lazily (see `core.display`) |
 | Stopping the UI may re-enumerate USB | host code goes through `retrying()` / `reconnect()` |
 | Device-side formats | line-based only (`index`, `menu`, `config/*.conf`); `tgd` parses no JSON |
-| SELinux enforcing after every boot (and after every host operation) | our tree (`system_data_file`) is readable from the ADB shell; `/dev/input`, other domains' `/proc` and `pidof`/`ps` of their processes are not. Use `tg` commands, or `--permissive` while debugging |
+| SELinux enforcing after a stock boot (BACK bypass, boot start off) | `tg` and the app make it permissive when they connect over ADB, until the next reboot. Where no known `selinux_state` address matches (a newer firmware), the ADB shell reads our tree (`system_data_file`) but not `/dev/input`, other domains' `/proc` or their processes, and what needs permissive refuses (`requirePermissive`) |
 | ADB shell umask is 000 | never create directories from host code; `tgd` owns the tree (`contract/device.json` `tree`) |
 | `adb reboot` doesn't reboot the goggles | power-cycle them |
 | Joystick axes are mirrored | pushing up sends `KEY_DOWN`; use the contract key names, never raw codes |
 | The web app's service worker | production builds only (`tg web` registers none); it serves every page, asset and the bundle of one build from its cache, so test offline/update behaviour with `./tg web --build` and a static server (docs/dev.md); new files the app fetches must be in the build (the site test fails otherwise) |
 | The MCU head-attitude stream (`0x15/0x31` to `imu:2`) | only `core.hub` switches it; a program subscribes through `tg_hub.h`. Recovery: `tinkerglass_hub -Z` (leaves a running hub's stream alone; `-f` forces). A forgotten stop floods `/blackbox` |
-| Hub clients started from the ADB shell | `su` may not connect to the hub's socket under enforcing: test from the menu, or with `--permissive` |
 | Shell patterns that match their own command line | `grep`/`case` over `/proc/*/cmdline` sees the shell running it: write the pattern so it can't match itself (`inje[c]t.sh`) |
 
 ## Definition of done
@@ -95,3 +95,8 @@ cd host/web && npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.jso
 - Behaviour that changes safety (boot, supervisor, install) has a host test in
   `device/runtime/tgd/test` or `host/core/test`.
 - Anything validated on hardware says so in docs/safety.md; anything not, says that too.
+- Commit message: imperative subject, ≤ 72 characters, no trailing period; body at most three
+  short sentences — *why*, plus any non-obvious *what*. No narratives, measurements or log
+  excerpts (those belong in the PR description or `docs/`). No co-author trailers.
+- Code comments say what the code cannot: why, a constraint, a measured fact, a source. Don't
+  restate the code, its arguments or the call sequence; a few lines at most, details in `docs/`.

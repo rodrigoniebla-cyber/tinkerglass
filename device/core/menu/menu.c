@@ -14,7 +14,7 @@
  * run/menu/launch.req starts that entry's app exactly as a tap does (same
  * environment, same SELinux domain as the UI), with the extra args after the
  * entry's own. Hosts use it (`tg dev open`, eyepiece-pc) instead of starting apps
- * from the ADB shell, whose domain may not use the hub under enforcing.
+ * from the ADB shell, whose domain and environment differ.
  *
  * Order: our entries first (by priority), then DJI's own: the stock Reload runs on data that
  * reports no items, then we add ours and the stock items in that order.
@@ -76,6 +76,8 @@ typedef struct {
     char args[MAX_ARGS][64];
     int nargs;
     char mod[64];
+    char parent[64];                 /* submenu this leaf lives under (empty = top level) */
+    int group;                       /* 1 = tapping opens a submenu of children with parent==id */
     void (*on_select)(void *);
     void *ctx;
     int priority;
@@ -87,6 +89,17 @@ static slot_t g_slots[MAX_SLOTS];
 static int g_nslots;
 static unsigned char g_icon_buf[256 * 256 * 4] __attribute__((aligned(8)));
 static char **g_app_env;
+/* submenu scope: "" = top level, else the id of the open group. */
+static char g_scope[64];
+/* last self pointer the More-menu reload saw; a tap uses it to re-trigger reload. */
+static void *g_more_menu_self;
+/* a synthetic "Back" slot, emitted first when g_scope is non-empty. */
+static slot_t g_back_slot;
+/* an item is visible at the current scope */
+static int slot_visible(const slot_t *s) {
+    if (g_scope[0] == 0) return s->parent[0] == 0;      /* top level: parents and solo entries */
+    return !strcmp(s->parent, g_scope);                 /* inside a group: its children only */
+}
 
 /* ---- registry ------------------------------------------------------------- */
 
@@ -110,13 +123,16 @@ static slot_t *slot_for(const char *id) {
 }
 
 static int api_add(const tg_menu_item *it) {
-    if (!it || !it->id || !it->label || !it->on_select) return -1;
+    if (!it || !it->id || !it->label) return -1;
+    if (!it->group && !it->on_select) return -1;        /* only groups may omit on_select */
     slot_t *s = slot_for(it->id);
     if (!s) return -1;
     snprintf(s->label, sizeof s->label, "%s", it->label);
     snprintf(s->subtitle, sizeof s->subtitle, "%s", it->subtitle ? it->subtitle : "");
     snprintf(s->icon, sizeof s->icon, "%s", it->icon_path ? it->icon_path : "");
     s->run[0] = 0;
+    snprintf(s->parent, sizeof s->parent, "%s", it->parent ? it->parent : "");
+    s->group = it->group ? 1 : 0;
     s->on_select = it->on_select;
     s->ctx = it->ctx;
     s->priority = it->priority;
@@ -146,12 +162,14 @@ static void load_menu_file(void) {
     int n = 0;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\n")] = 0;
-        char *field[7], *save = NULL, *p = line;
+        /* seven original columns, two optional trailing ones (parent, group) */
+        char *field[9] = {0}, *save = NULL, *p = line;
         int nf = 0;
-        /* strsep keeps empty fields (subtitle/icon may be empty) */
-        while (nf < 7 && (field[nf] = strsep(&p, "\t"))) nf++;
+        while (nf < 9 && (field[nf] = strsep(&p, "\t"))) nf++;
         (void)save;
-        if (nf < 7 || !field[0][0] || !field[2][0] || !field[5][0] || strstr(field[5], "..")) {
+        int is_group = nf >= 9 && field[8] && field[8][0] == '1';
+        /* group rows have no run; leaves still need one */
+        if (nf < 7 || !field[0][0] || !field[2][0] || (!is_group && (!field[5][0] || strstr(field[5], "..")))) {
             if (line[0]) TG_LOG(H, TG_WARN, "menu: bad line skipped");
             continue;
         }
@@ -161,15 +179,20 @@ static void load_menu_file(void) {
         snprintf(s->label, sizeof s->label, "%s", field[2]);
         snprintf(s->subtitle, sizeof s->subtitle, "%s", field[3]);
         if (field[4][0]) snprintf(s->icon, sizeof s->icon, "%s/%s", TG_PATH_CURRENT, field[4]);
-        snprintf(s->run, sizeof s->run, "%s/%s", TG_PATH_CURRENT, field[5]);
+        if (!is_group && field[5][0])
+            snprintf(s->run, sizeof s->run, "%s/%s", TG_PATH_CURRENT, field[5]);
         /* mod id: the part of the entry id before the last '.' */
         snprintf(s->mod, sizeof s->mod, "%s", field[0]);
         char *dot = strrchr(s->mod, '.');
         if (dot) *dot = 0;
         s->nargs = 0;
-        char *as = NULL;
-        for (char *a = strtok_r(field[6], " ", &as); a && s->nargs < MAX_ARGS; a = strtok_r(NULL, " ", &as))
-            snprintf(s->args[s->nargs++], sizeof s->args[0], "%s", a);
+        if (!is_group && field[6]) {
+            char *as = NULL;
+            for (char *a = strtok_r(field[6], " ", &as); a && s->nargs < MAX_ARGS; a = strtok_r(NULL, " ", &as))
+                snprintf(s->args[s->nargs++], sizeof s->args[0], "%s", a);
+        }
+        if (nf >= 8 && field[7]) snprintf(s->parent, sizeof s->parent, "%s", field[7]);
+        s->group = is_group;
         n++;
     }
     fclose(f);
@@ -231,10 +254,32 @@ static void launch(const slot_t *s) {
     free(envp);
 }
 
+/* Re-run DJI's reload on the More menu so our inject() emits the new scope. */
+static void rerender_more_menu(void) {
+    if (g_more_menu_self && g_orig_reload) {
+        /* MxBindableAbstractMenu_Reload is PLT-interposed in this process, so a call here
+         * through the dlsym'd symbol lands back in our hook. */
+        reload_fn hook = (reload_fn)dlsym(RTLD_DEFAULT, "MxBindableAbstractMenu_Reload");
+        if (hook) hook(g_more_menu_self);
+        else g_orig_reload(g_more_menu_self);
+    }
+}
+
+static void on_back_tap(void *obj) {
+    (void)obj;
+    g_scope[0] = 0;
+    rerender_more_menu();
+}
+
 static void on_tap(void *obj) {
     slot_t *s = obj;
     if (!s) return;
     TG_LOG(H, TG_INFO, "tap: %s", s->id);
+    if (s->group) {
+        snprintf(g_scope, sizeof g_scope, "%s", s->id);
+        rerender_more_menu();
+        return;
+    }
     if (s->on_select) s->on_select(s->ctx);
     else if (s->run[0]) launch(s);
 }
@@ -343,6 +388,25 @@ static void *make_icon(int w, int h, const unsigned char *src) {
 static void *g_fake_vmt[64];
 static int zero_count(void *o) { (void)o; return 0; }
 
+/* emit one slot — the action clone, strings, icon, item_data. */
+static void emit_slot(void *self, slot_t *s, unsigned long *tmpl, void *stock_bmp, int iw, int ih) {
+    if (tmpl[4]) memcpy(s->act_data, (void *)tmpl[4], 64);
+    ((unsigned long *)s->act_data)[4] = (unsigned long)s;
+    ((unsigned long *)s->act_data)[5] = (unsigned long)on_tap;
+    void *name = g_new_str(s->label);              /* EW GC frees them */
+    void *sub = s->subtitle[0] ? g_new_str(s->subtitle) : NULL;
+    if (sub) ((unsigned long *)s->act_data)[6] = (unsigned long)sub;
+    int w = 0, h = 0;
+    void *icon = s->icon[0] && load_icon(s->icon, &w, &h) ? make_icon(w, h, g_icon_buf) : make_icon(iw, ih, NULL);
+    memcpy(s->item_data, tmpl, 256);
+    unsigned long *d = (unsigned long *)s->item_data;
+    d[4] = (unsigned long)s->act_data;
+    d[16] = (unsigned long)name;
+    if (sub) d[17] = (unsigned long)sub;
+    d[5] = (unsigned long)(icon ? icon : stock_bmp);
+    g_add_item(self, s->item_data);
+}
+
 /* add_stock: DJI's own entries go in after ours (the stock Reload was run without them). */
 static void inject(void *self, void *menudata, int add_stock) {
     if (!g_nslots || !g_add_item || !g_new_str) return;
@@ -362,26 +426,25 @@ static void inject(void *self, void *menudata, int add_stock) {
     }
     if (iw <= 0 || iw > 512 || ih <= 0 || ih > 512) { iw = 104; ih = 104; }
 
+    /* a synthetic Back entry at the top when a submenu is open */
+    if (g_scope[0]) {
+        memset(&g_back_slot, 0, sizeof g_back_slot);
+        snprintf(g_back_slot.id, sizeof g_back_slot.id, "__back");
+        snprintf(g_back_slot.label, sizeof g_back_slot.label, "Back");
+        snprintf(g_back_slot.subtitle, sizeof g_back_slot.subtitle, "Top of the More menu");
+        g_back_slot.on_select = on_back_tap;
+        g_back_slot.priority = -1;
+        emit_slot(self, &g_back_slot, tmpl, stock_bmp, iw, ih);
+    }
+
     for (int i = 0; i < g_nslots; i++) {
         slot_t *s = &g_slots[i];
-        /* clone the template action; slot_obj → our slot, slot_fn → on_tap */
-        if (tmpl[4]) memcpy(s->act_data, (void *)tmpl[4], 64);
-        ((unsigned long *)s->act_data)[4] = (unsigned long)s;
-        ((unsigned long *)s->act_data)[5] = (unsigned long)on_tap;
-        void *name = g_new_str(s->label);              /* EW GC frees them */
-        void *sub = s->subtitle[0] ? g_new_str(s->subtitle) : NULL;
-        if (sub) ((unsigned long *)s->act_data)[6] = (unsigned long)sub;
-        int w = 0, h = 0;
-        void *icon = s->icon[0] && load_icon(s->icon, &w, &h) ? make_icon(w, h, g_icon_buf) : make_icon(iw, ih, NULL);
-        memcpy(s->item_data, tmpl, 256);
-        unsigned long *d = (unsigned long *)s->item_data;
-        d[4] = (unsigned long)s->act_data;
-        d[16] = (unsigned long)name;
-        if (sub) d[17] = (unsigned long)sub;
-        d[5] = (unsigned long)(icon ? icon : stock_bmp);
-        g_add_item(self, s->item_data);
+        if (!slot_visible(s)) continue;
+        emit_slot(self, s, tmpl, stock_bmp, iw, ih);
     }
-    if (add_stock)
+    /* DJI's own entries go in after ours — but only at the top level. A submenu is
+     * ours alone. */
+    if (add_stock && g_scope[0] == 0)
         for (int i = 0; i < cnt; i++) {
             void *it = get_item(menudata, i);
             if (it) g_add_item(self, it);       /* what the stock Reload does for each item */
@@ -395,6 +458,7 @@ void MxBindableAbstractMenu_Reload(void *self) {
     if (!g_orig_reload) g_orig_reload = (reload_fn)dlsym(RTLD_NEXT, "MxBindableAbstractMenu_Reload");
     if (!g_orig_reload) return;
     if (!g_more_menu_vmt || *(void **)self != g_more_menu_vmt) { g_orig_reload(self); return; }
+    g_more_menu_self = self;             /* a submenu tap re-uses this to re-render */
     void *menudata = (void *)((unsigned long *)self)[73];
     if (menudata && g_nslots && g_add_item && g_new_str) {
         /* Our entries go above DJI's (Wireless Streaming comes last). The stock Reload clears

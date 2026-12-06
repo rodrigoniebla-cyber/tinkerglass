@@ -4,7 +4,7 @@
   "name": "Background",
   "version": "4.5.1",
   "summary": "A calm background for the home screen, drawn on the goggles, or your own picture.",
-  "description": "Choose the home screen background on the goggles (More → tinkerglass settings → Background): the tinkerglass mark on contour lines, Aurora, Stars or Contours, all dark and quiet behind the menus, shipped as pictures with the mod; your own picture (pick it in the app, it is converted to a 1920×1080 JPEG in the browser); or DJI's. The stock pictures stay untouched.",
+  "description": "Choose the home screen background on the goggles (More \u2192 tinkerglass settings \u2192 Background): the tinkerglass mark on contour lines, Aurora, Stars or Contours, all dark and quiet behind the menus, shipped as pictures with the mod; your own picture (pick it in the app, it is converted to a 1920\u00d71080 JPEG in the browser); or DJI's. The stock pictures stay untouched.",
   "authors": [
     "grom-labs",
     "Zuim"
@@ -19,7 +19,8 @@
     "keeps your own picture in its data folder"
   ],
   "assets": [
-    "assets/*.jpg"
+    "assets/*.jpg",
+    "assets/icon.rgba"
   ],
   "build": {
     "preload": {
@@ -54,7 +55,7 @@
       "accept": "image/*",
       "file": "background_disconnect.jpg",
       "max_kb": 4096,
-      "help": "Any picture; it is scaled to 1920×1080 in the browser. Uploading chooses My picture as the background."
+      "help": "Any picture; it is scaled to 1920\u00d71080 in the browser. Uploading chooses My picture as the background."
     }
   },
   "web": {

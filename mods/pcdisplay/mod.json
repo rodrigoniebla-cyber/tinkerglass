@@ -4,32 +4,84 @@
   "name": "PC Display",
   "version": "0.5.0",
   "summary": "Use the goggles as a PC monitor over USB, with head tracking.",
-  "description": "Shows an H.264/HEVC stream from the PC on the goggles' video plane with hardware decoding, and sends the head orientation back. Start it from More → PC Display, then connect from the web app or eyepiece-pc.",
-  "authors": ["Zuim"],
+  "description": "Shows an H.264/HEVC stream from the PC on the goggles' video plane with hardware decoding, and sends the head orientation back. Start it from More \u2192 PC Display, then connect from the web app or eyepiece-pc.",
+  "authors": [
+    "Zuim"
+  ],
   "license": "AGPL-3.0-or-later",
   "links": {
     "source": "https://github.com/tinkerglass-org/tinkerglass/tree/main/mods/pcdisplay",
-    "companions": [{ "label": "eyepiece-pc (PC app)", "url": "https://github.com/tinkerglass-org/eyepiece-pc/releases" }]
+    "companions": [
+      {
+        "label": "eyepiece-pc (PC app)",
+        "url": "https://github.com/tinkerglass-org/eyepiece-pc/releases"
+      }
+    ]
   },
-  "firmware": ["01.00.1600"],
-  "requires": ["core.display", "core.hub"],
+  "firmware": [
+    "01.00.1600"
+  ],
+  "requires": [
+    "core.display",
+    "core.hub"
+  ],
   "default": true,
-  "capabilities": ["video plane", "hides the UI while streaming", "grabs the buttons", "head tracking"],
+  "capabilities": [
+    "video plane",
+    "hides the UI while streaming",
+    "grabs the buttons",
+    "head tracking"
+  ],
   "build": {
     "bins": {
       "pcdisplay_bridge": {
-        "src": ["bridge/pcdisplay_bridge.c", "bridge/wire.c", "bridge/hwdec.c", "bridge/dispout.c",
-                "bridge/yuv2bgra.c", "bridge/usb_bulk.c", "bridge/headtrack.c", "bridge/gen/eyepiece-rpc.pb.c"],
-        "include": ["bridge/gen"],
-        "use": ["nanopb"],
-        "libs": ["dl", "m"]
+        "src": [
+          "bridge/pcdisplay_bridge.c",
+          "bridge/wire.c",
+          "bridge/hwdec.c",
+          "bridge/dispout.c",
+          "bridge/yuv2bgra.c",
+          "bridge/headtrack.c",
+          "bridge/gen/eyepiece-rpc.pb.c"
+        ],
+        "include": [
+          "bridge/gen"
+        ],
+        "use": [
+          "nanopb",
+          "usbvideo"
+        ],
+        "libs": [
+          "dl",
+          "m"
+        ]
       }
     }
   },
-  "assets": ["assets/icon.rgba"],
-  "menu": [
-    { "label": "PC Display", "subtitle": "Use the goggles as a PC monitor", "icon": "assets/icon.rgba",
-      "run": "pcdisplay_bridge", "args": ["-b"], "priority": 200 }
+  "assets": [
+    "assets/icon.rgba"
   ],
-  "web": { "panel": "web/Panel.svelte" }
+  "menu": [
+    {
+      "id": "pcdisplay",
+      "label": "PC Display",
+      "icon": "assets/icon.rgba",
+      "priority": 200,
+      "group": true
+    },
+    {
+      "label": "PC Display",
+      "subtitle": "Use the goggles as a PC monitor",
+      "icon": "assets/icon.rgba",
+      "run": "pcdisplay_bridge",
+      "args": [
+        "-b"
+      ],
+      "priority": 200,
+      "parent": "pcdisplay"
+    }
+  ],
+  "web": {
+    "panel": "web/Panel.svelte"
+  }
 }

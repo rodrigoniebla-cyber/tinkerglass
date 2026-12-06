@@ -1,0 +1,89 @@
+{
+  "schema": 2,
+  "id": "wifi",
+  "name": "WiFi",
+  "version": "0.1.0",
+  "summary": "Connect the goggles to a wireless network (Unisoc UWE5622).",
+  "description": "Loads the sprdwl_ng WiFi driver on demand, writes a wpa_supplicant config from the user's SSID/PSK, and brings wlan0 up as a client so the marketplace and updater can reach the internet without a tethered PC. v0.1 is a scaffold: config + menu entry only. v0.2 wires the actual bring-up \u2014 see RESEARCH.md for the recipe and SELinux work needed.",
+  "authors": [
+    "tinkerglass community"
+  ],
+  "license": "AGPL-3.0-or-later",
+  "firmware": [
+    "01.00.1600"
+  ],
+  "requires": [
+    "core.menu"
+  ],
+  "default": false,
+  "experimental": true,
+  "capabilities": [
+    "loads /system/lib/modules/sprdwl_ng.ko to create wlan0",
+    "runs wpa_supplicant + udhcpc against a user-supplied SSID/PSK",
+    "reads the board config from /vendor/connectivity/wifi/wifi_board_config.ini (never committed to this repo)"
+  ],
+  "build": {
+    "preload": {
+      "src": [
+        "wifi.c"
+      ],
+      "cflags": [
+        "-U_FORTIFY_SOURCE"
+      ]
+    },
+    "bins": {
+      "wifi_agent": {
+        "src": [
+          "agent/wifi_agent.c"
+        ]
+      }
+    }
+  },
+  "config": {
+    "enabled": {
+      "type": "bool",
+      "label": "WiFi enabled",
+      "default": false,
+      "live": true
+    },
+    "ssid": {
+      "type": "string",
+      "label": "SSID",
+      "default": ""
+    },
+    "psk": {
+      "type": "string",
+      "label": "Passphrase",
+      "default": "",
+      "help": "8\u201363 characters for WPA2; empty for an open network."
+    },
+    "country_code": {
+      "type": "enum",
+      "label": "Country code",
+      "default": "XX",
+      "options": [
+        "XX",
+        "US",
+        "CA",
+        "GB",
+        "DE",
+        "FR",
+        "ES",
+        "IT",
+        "NL",
+        "AU",
+        "JP",
+        "BR"
+      ],
+      "help": "Pick the two-letter code matching where the goggles physically are. XX = unset (WiFi stays off)."
+    },
+    "hidden": {
+      "type": "bool",
+      "label": "Hidden network",
+      "default": false
+    }
+  },
+  "assets": [
+    "assets/icon.rgba"
+  ]
+}

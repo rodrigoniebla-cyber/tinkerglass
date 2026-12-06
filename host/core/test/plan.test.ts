@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { buildHostTgd } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { validateManifest, configText, needsReload, parseConfig, type Manifest } from "../src/manifest.ts";
-import { defaultSelection, makePlan, menuText, resolveSelection, updateFor } from "../src/plan.ts";
+import { compareVersions, defaultSelection, makePlan, menuText, resolveSelection, updateFor } from "../src/plan.ts";
 
 const { after, before, test } = linuxC;
 
@@ -85,7 +85,7 @@ test("selection adds core modules and requirements; defaults skip experimental m
 test("menu file: one line per entry with install-relative paths", async () => {
   const b = await fixture();
   const line = menuText(b.meta.mods).trim();
-  assert.equal(line, "pcdisplay.0\t200\tPC Display\tmonitor\tmods/pcdisplay/assets/icon.rgba\tmods/pcdisplay/bin/bridge\t-b");
+  assert.equal(line, "pcdisplay.0\t200\tPC Display\tmonitor\tmods/pcdisplay/assets/icon.rgba\tmods/pcdisplay/bin/bridge\t-b\t\t0");
 });
 
 test("plan: loader first, core in fixed order, the boot rc in every version", async () => {
@@ -140,6 +140,14 @@ test("live settings: validated, and only a change of a non-live key needs a relo
   assert.throws(() => validateManifest(bad), /live must be true or false/);
 });
 
+test("secret settings: only on a string, true or false", () => {
+  const base = { schema: 2, id: "xy", name: "x", version: "1", summary: "s", build: { preload: { src: ["a.c"] } } };
+  const m = validateManifest({ ...base, config: { pw: { type: "string", label: "Password", default: "", secret: true } } });
+  assert.equal(m.config!.pw.secret, true);
+  assert.throws(() => validateManifest({ ...base, config: { pw: { type: "string", label: "P", default: "", secret: "yes" } } }), /secret must be true or false, on a string/);
+  assert.throws(() => validateManifest({ ...base, config: { on: { type: "bool", label: "On", default: true, secret: true } } }), /secret must be true or false, on a string/);
+});
+
 test("update: offered for a new tinkerglass version, a changed mod or core, a mod the bundle dropped", async () => {
   const b = await fixture();
   const core = [{ id: "core.menu", version: "1.0.0", kind: "core" as const }, { id: "core.display", version: "1.0.0", kind: "core" as const }];
@@ -161,4 +169,27 @@ test("update: offered for a new tinkerglass version, a changed mod or core, a mo
   const g = updateFor(st("0.1.0", [{ id: "old", version: "1" }, { id: "pcdisplay", version: "0.4.0" }]), b)!;
   assert.deepEqual(g.gone, ["old"]);
   assert.deepEqual(g.selection, ["pcdisplay"]);
+  // the goggles run something newer than this bundle: no downgrade offered
+  assert.equal(updateFor(st("0.1.0", [{ id: "pcdisplay", version: "0.5.0" }]), b), null);
+  assert.equal(updateFor(st("0.2.0", [{ id: "pcdisplay", version: "0.4.0" }]), b), null);
+  assert.equal(updateFor(st("0.1.0", [], [{ ...core[0], version: "1.1.0" }, core[1]]), b), null);
+  assert.equal(updateFor(st("0.1.1-pr-3", []), b), null);
+  // successive PR pushes: the hash suffix has no order, so the new build is offered either way
+  // while the component versions decide whether it would be a downgrade
+  const p = structuredClone(b) as typeof b;
+  p.meta.version = "0.1.0-pr-3-aaaaaaa";
+  assert.equal(updateFor(st("0.1.0-pr-3-fffffff", [{ id: "pcdisplay", version: "0.4.0" }]), p)?.to, "0.1.0-pr-3-aaaaaaa");
+  assert.equal(updateFor(st("0.1.0-pr-3-0000000", [{ id: "pcdisplay", version: "0.3.0" }]), p)?.changed.length, 1);
+  assert.equal(updateFor(st("0.1.0-pr-3-fffffff", [{ id: "pcdisplay", version: "0.5.0" }]), p), null);
+  assert.equal(updateFor(st("0.1.0-pr-3-aaaaaaa", [{ id: "pcdisplay", version: "0.4.0" }]), p), null);
+});
+
+test("compareVersions: numeric parts, a pre-release below its release", () => {
+  assert.ok(compareVersions("0.10.0", "0.9.9") > 0);
+  assert.ok(compareVersions("0.3.0", "0.2.0") > 0);
+  assert.equal(compareVersions("1.0", "1.0.0"), 0);
+  assert.ok(compareVersions("0.1.0-pr-3-abcdef1", "0.1.0") < 0);
+  assert.ok(compareVersions("0.1.0", "0.1.0-pr-3") > 0);
+  assert.equal(compareVersions("0.1.0-pr-3-aaaaaaa", "0.1.0-pr-3-fffffff"), 0);
+  assert.equal(compareVersions("0.1.0-pr-3-fffffff", "0.1.0-pr-3-aaaaaaa"), 0);
 });

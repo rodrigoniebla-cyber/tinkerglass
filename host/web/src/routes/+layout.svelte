@@ -9,7 +9,7 @@
   import { connection } from "#web/connection.svelte.ts";
   import { firmwareWarning } from "#web/firmware.ts";
   import { COLORS, DARK } from "#web/pwa.ts";
-  import { PREVIEW_PR, PREVIEW_TITLE, PREVIEW_URL, SOURCE } from "#web/site.ts";
+  import { DISCORD_URL, IS_DEV, PREVIEW_PR, PREVIEW_TITLE, PREVIEW_URL, REPO_URL, SOURCE, VERSION } from "#web/site.ts";
   import { updates } from "#web/update.svelte.ts";
   let { children } = $props();
 
@@ -19,7 +19,7 @@
   });
   // phones: the firmware warning stays on screen, its explanation opens on a tap
   let explain = $state(typeof matchMedia === "undefined" || matchMedia("(min-width: 600px)").matches);
-  const fwWarn = $derived(firmwareWarning(connection.fw, connection.connected));
+  const fwWarn = $derived(firmwareWarning(connection.fw, connection.connected, connection.enforcing));
   const here = (p: string) => page.url.pathname.endsWith(p) ? "page" : undefined;
   // the app's state is in this bundle anyway (UpdateNotice); the header shows whether the mods run
   const running = $derived(connection.connected && app.running && !app.lost);
@@ -36,10 +36,16 @@
   {#if SOURCE === "preview"}
     <div class="preview" role="alert">
       <div class="wrap">
-        <div class="pv-top"><Icon name="alert" size={18} /><span class="pv-head"><strong>Unchecked code: a preview of
-          {#if PREVIEW_URL}<a href={PREVIEW_URL} target="_blank" rel="noopener">pull request #{PREVIEW_PR}</a>{:else}a pull request{PREVIEW_PR ? ` (#${PREVIEW_PR})` : ""}{/if}.</strong>
-          {#if PREVIEW_TITLE}<span class="pv-title" title={PREVIEW_TITLE}>{PREVIEW_TITLE}</span>{/if}</span></div>
-        <span class="pv-body">Nobody has reviewed it yet. Use it only if you trust the change. "Try" runs it until the goggles restart.</span>
+        <div class="pv-top"><Icon name="alert" size={18} /><span class="pv-head">
+          {#if IS_DEV}
+            <strong>Development build: latest main branch, not a release.</strong>
+          {:else}
+            <strong>Unchecked code: a preview of
+              {#if PREVIEW_URL}<a href={PREVIEW_URL} target="_blank" rel="noopener">pull request #{PREVIEW_PR}</a>{:else}a pull request{PREVIEW_PR ? ` (#${PREVIEW_PR})` : ""}{/if}.</strong>
+            {#if PREVIEW_TITLE}<span class="pv-title" title={PREVIEW_TITLE}>{PREVIEW_TITLE}</span>{/if}
+          {/if}
+        </span></div>
+        <span class="pv-body">{IS_DEV ? "This build may be unstable. Use it at your own risk." : "Nobody has reviewed it yet. Use it only if you trust the change."} "Try" runs it until the goggles restart.</span>
       </div>
     </div>
   {/if}
@@ -56,7 +62,8 @@
 <header class="top">
   <div class="wrap top-in">
     <a class="brand" href={resolve("/")}>
-      <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><defs><linearGradient id="brand" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="var(--accent-2)"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#brand)"/><circle cx="16" cy="16" r="8.6" fill="none" stroke="var(--accent-ink)" stroke-width="2.8"/><circle cx="16" cy="16" r="3.3" fill="var(--accent-ink)"/></svg>
+      <!-- the two-lens mark of docs/images/mark.svg, in the theme's colours -->
+      <svg viewBox="66 132 380 248" width="46" height="30" aria-hidden="true"><defs><linearGradient id="brand" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="var(--accent-2)"/></linearGradient></defs><circle cx="190" cy="256" r="104" fill="none" stroke="url(#brand)" stroke-width="40"/><circle cx="190" cy="256" r="38" fill="var(--accent)"/><circle cx="322" cy="256" r="104" fill="none" stroke="url(#brand)" stroke-width="40" opacity="0.45"/></svg>
       tinkerglass
     </a>
     <!-- the app is the centrepiece: always in the middle, the same on every page; it is lit
@@ -89,15 +96,25 @@
       <div class="col">
         <h3>Source</h3>
         <ul>
-          <li><a href="https://github.com/tinkerglass-org/tinkerglass">tinkerglass <span class="muted">· mods, app, CLI</span></a></li>
+          <li><a href={REPO_URL}>tinkerglass <span class="muted">· mods, app, CLI</span></a></li>
           <li><a href="https://github.com/tinkerglass-org/eyepiece-pc">eyepiece-pc <span class="muted">· the PC side of PC Display</span></a></li>
+        </ul>
+      </div>
+      <div class="col">
+        <h3>Community</h3>
+        <ul>
+          <li><a class="ext" href={DISCORD_URL}><Icon name="discord" size={16} /> Discord <span class="muted">· chat and help</span></a></li>
+          <li><a class="ext" href="{REPO_URL}/issues"><Icon name="github" size={16} /> Issues <span class="muted">· report a problem</span></a></li>
         </ul>
       </div>
     </div>
     <!-- toolya's attribution must stay in the footer (its AGPL section 7(b) term, see NOTICE) -->
     <p class="fine muted">
-      tinkerglass is free software (AGPL-3.0), based on toolya — <a class="plain" href="https://toolya.dev">https://toolya.dev</a> — and natartos by grom-labs.
-      Not affiliated with, authorized, or endorsed by DJI. No tracking, no third-party requests.
+      <span>
+        tinkerglass {VERSION} is <a class="plain" href="{REPO_URL}/blob/main/LICENSE">free software</a>, based on
+        toolya - <a class="plain" href="https://toolya.dev">https://toolya.dev</a> and <a class="plain" href="https://github.com/grom-labs/natartos">natartos</a>,
+        not affiliated with, authorized, or endorsed by DJI.
+      </span>
     </p>
   </div>
 </footer>
@@ -153,8 +170,11 @@
   .col a { text-decoration: none; font-weight: 580; }
   .col a:hover { text-decoration: underline; }
   .col .muted { font-weight: 400; }
-  .fine a.plain { color: inherit; text-decoration: underline; }
-  .fine { font-size: 12.5px; max-width: 90ch; padding-top: 16px; border-top: 1px solid var(--line); }
+  .col .ext { display: inline-flex; align-items: center; gap: 7px; }
+  .fine a.plain { color: inherit; text-decoration: none; }
+  .fine a.plain:hover { text-decoration: underline; }
+  .fine { width: 100%; max-width: none; font-size: 12.5px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .fine > span { display: block; max-width: 90ch; margin-inline: auto; text-align: center; }
   @media (max-width: 600px) {
     .preview { font-size: 14px; padding-block: 4px; }
     .fw { padding-block: 10px; }

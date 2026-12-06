@@ -18,7 +18,7 @@ export const STEPS: { key: StepKey; label: string }[] = [
 ];
 
 /** Seconds the short steps usually take (a few shell round trips each); `finish` comes after
- *  the health check (removing the old version, boot start, SELinux back to enforcing). */
+ *  the health check (removing the old version, boot start). */
 export const TYPICAL = { check: 3, prepare: 1, commit: 3, start: 3, finish: 3 } as const;
 const HEALTH_S = device.limits.health_check_s;
 const SETTLE_S = device.limits.ui_settle_s;

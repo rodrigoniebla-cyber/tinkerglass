@@ -19,7 +19,7 @@ function fakeDevice(ifs: If[]): USBDevice {
 }
 const bulkIf = (n: number, out: number, inp: number, cls: [number, number, number] = [0xff, 0x43, 1]): If =>
   ({ n, cls, eps: [[out, "out"], [inp, "in"]] });
-const ports = enablePlan(firmware.unknown.adb_cmd_id, []).ports;
+const ports = enablePlan(firmware.adb_cmd_id, []).ports;
 
 test("stock mode: interface 4 with endpoints 4 OUT / 5 IN", () => {
   // rndis 0-1, mass storage 2, DJI bulk 3-7 (as read from the goggles)

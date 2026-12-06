@@ -6,9 +6,16 @@ export interface MenuEntry {
   label: string;
   subtitle?: string;
   icon?: string;          // file in the mod's assets (NC01 RGBA)
-  run: string;            // name of one of build.bins
+  run?: string;           // name of one of build.bins; omitted on a `group`
   args?: string[];
   priority?: number;
+  /* submenu: a `group` entry is a folder (tapping opens its own list on the goggles,
+   * with a Back entry at the top). Other entries may set `parent` to the group's `id`
+   * so they live under that group instead of at the top of the More menu. A group
+   * entry needs `id` (and may skip `run`/`args`). */
+  id?: string;
+  group?: boolean;
+  parent?: string;
 }
 
 export interface ConfigField {
@@ -21,6 +28,7 @@ export interface ConfigField {
   step?: number;
   unit?: string;          // int: shown after the value, e.g. "%"
   live?: boolean;         // the mod picks up a change by itself: saving needs no UI reload
+  secret?: boolean;       // string: a password; tg config and the app's form hide it
   help?: string;
 }
 
@@ -37,11 +45,11 @@ export interface BuildUnit {
   libs?: string[];        // -l<lib>
   cflags?: string[];
   include?: string[];     // -I directories relative to the mod directory
-  use?: ("ui" | "nanopb")[];   // SDK libraries compiled in (device/lib/<name>)
+  use?: ("ui" | "nanopb" | "usbvideo")[];   // SDK libraries compiled in (device/lib/<name>)
 }
 
 /** SDK libraries a program can use (device/lib/<name>). */
-export const SDK_LIBS = ["ui", "nanopb"] as const;
+export const SDK_LIBS = ["ui", "nanopb", "usbvideo"] as const;
 
 export interface Manifest {
   schema: 2;
@@ -86,9 +94,19 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   for (const b of bins) if (!/^[a-z][a-z0-9_]{0,31}$/.test(b)) fail(`bad binary name ${b}`);
   for (const u of [x.build?.preload, ...Object.values(x.build?.bins ?? {})])
     for (const l of u?.use ?? []) if (!(SDK_LIBS as readonly string[]).includes(l)) fail(`unknown SDK library ${l}`);
+  const groupIds = new Set<string>();
+  for (const e of x.menu ?? []) if (e.group && e.id) groupIds.add(e.id);
   for (const e of x.menu ?? []) {
     if (!e.label) fail("menu entry without label");
-    if (!bins.includes(e.run)) fail(`menu entry runs unknown binary ${e.run}`);
+    if (e.group) {
+      if (!e.id || !KEY.test(e.id)) fail(`group menu entry needs a lower-case id`);
+      if (e.run || e.args) fail(`group menu entry ${e.id} must not set run/args`);
+      if (e.parent) fail(`group menu entry ${e.id} must not have a parent`);
+    } else {
+      if (!e.run) { fail(`menu entry ${e.label}: run is required (or set group: true)`); continue; }
+      if (!bins.includes(e.run)) fail(`menu entry runs unknown binary ${e.run}`);
+    }
+    if (e.parent && !groupIds.has(e.parent)) fail(`menu entry parent ${e.parent} is not a group in this mod`);
     for (const a of e.args ?? []) if (!ARG.test(a)) fail(`bad menu argument ${a}`);
   }
   for (const [k, f] of Object.entries(x.config ?? {})) {
@@ -98,6 +116,7 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
     const TEXT = /^[^\t\r\n|]{1,60}$/;
     if (typeof f.label !== "string" || !TEXT.test(f.label)) fail(`config ${k}: bad label`);
     if (f.live !== undefined && typeof f.live !== "boolean") fail(`config ${k}: live must be true or false`);
+    if (f.secret !== undefined && (typeof f.secret !== "boolean" || f.type !== "string")) fail(`config ${k}: secret must be true or false, on a string`);
     if (f.type === "enum") {
       if (!Array.isArray(f.options) || f.options.length < 2 || f.options.length > 12) fail(`config ${k}: 2 to 12 options`);
       for (const o of f.options!) if (!TEXT.test(o) || o !== o.trim()) fail(`config ${k}: bad option ${JSON.stringify(o)}`);

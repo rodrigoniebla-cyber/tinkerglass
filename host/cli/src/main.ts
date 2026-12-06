@@ -5,9 +5,12 @@
 import { build } from "./build.ts";
 import "./commands.ts";
 import "./devtest.ts";
-import { generateProto } from "./genproto.ts";
+import { generateProto, generateProtoTs } from "./genproto.ts";
 import { alias, commands, DEV, register, ROOT, type Args, type Out } from "./registry.ts";
 import "./web.ts";
+import "./aio.ts";
+import "./marketplace.ts";
+import "./probe.ts";
 
 export function parseArgs(argv: string[]): Args {
   const flags = new Map<string, string | true>();
@@ -40,12 +43,13 @@ register(`${DEV}build`, {
 });
 
 register(`${DEV}proto`, {
-  summary: "regenerate the protobuf code (nanopb) of the PC Display bridge and the control link; --from=<eyepiece-pc checkout> takes that repository's bridge schema first",
-  usage: "tg dev proto [--from=dir]",
+  summary: "regenerate the protobuf code; --ts-only generates only the host TypeScript, --from=<eyepiece-pc checkout> takes that repository's bridge schema first",
+  usage: "tg dev proto [--ts-only | --from=dir]",
   run: async (a, out) => {
     const from = a.flags.get("from");
     if (from === true) { out("--from needs a directory: --from=../eyepiece-pc", { ok: false }); return 2; }
-    const changed = generateProto(ROOT, from);
+    if (a.flags.has("ts-only") && from !== undefined) { out("--ts-only cannot be combined with --from", { ok: false }); return 2; }
+    const changed = a.flags.has("ts-only") ? generateProtoTs(ROOT) : generateProto(ROOT, from);
     out(changed.length ? changed.map((c) => `updated ${c}`).join("\n") : "up to date", { ok: true, changed });
     return 0;
   },

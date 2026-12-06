@@ -65,22 +65,23 @@ old top-level names (`tg build`, `tg push`, …) still work but are no longer li
 | `./tg dev build [--only=a,b] [--experimental]` | compile everything, write `out/tinkerglass-<version>.zip` (regenerates `device/sdk/tg_contract.h` from `contract/` first) |
 | `./tg web [--bundle=zip] [--build] [--base=/x] [--experimental]` | start the app with the working tree's bundle (or build the static site); `--experimental` puts experimental mods into that bundle (Developer mode still has to be on in the app to see them) |
 | `./tg web --pr=<n>` | serve the site CI built for pull request n on `localhost:2xxxx` (its own origin) |
-| `./tg adb [--scan]` | enable ADB over USB (only the firmware's known command; `--scan` also tries unknown ones); SELinux stays as it is |
+| `./tg adb [--scan]` | enable ADB over USB (only the firmware's known command; `--scan` also tries unknown ones), then connects (permissive, as every connection) |
 | `./tg status` / `./tg doctor` | what is installed and running / read-only checks of this machine's tools and the goggles |
-| `./tg dev push [mod...] [--pr=<n>] [--permissive] [--verbose]` | install the working tree (or a PR's CI bundle) to RAM (a reboot undoes it), wait for health, list SELinux denials, then enforcing as after a boot. A running session switches to the new version in place (no stock UI, no settle wait) unless tgd itself changed. Progress lines carry the seconds since the command started; `--verbose` lists every built file |
+| `./tg dev push [mod...] [--pr=<n>] [--verbose]` | install the working tree (or a PR's CI bundle) to RAM (a reboot undoes it), wait for health. A running session switches to the new version in place (no stock UI, no settle wait) unless tgd itself changed. Progress lines carry the seconds since the command started; `--verbose` lists every built file |
 | `./tg dev push --undo` | end the RAM try now, as a restart would: stock UI back, the version on `/vendor` current again |
-| `./tg install [--mods=a,b] [--boot-start] [--pr=<n>] [--permissive] [--replace-natartos]` | real install on `/vendor`; `--replace-natartos`: the one-time migration from natartos (removes it and its leftovers; the web app always does it) |
-| `./tg start [--full] [--permissive]` / `./tg stop` | session control (exactly as at boot); `start` reloads a running session's UI (`--full`: stop and start anew) |
+| `./tg install [--mods=a,b] [--boot-start] [--pr=<n>] [--replace-natartos]` | real install on `/vendor`; `--replace-natartos`: the one-time migration from natartos (removes it and its leftovers; the web app always does it) |
+| `./tg start [--full]` / `./tg stop` | session control (exactly as at boot); `start` reloads a running session's UI (`--full`: stop and start anew) |
 | `./tg dev open <entry\|mod> [--args="..."] [--snap=ui.png]` | start a mod's app as a tap in the goggles' menu does (core.menu's launch request: the UI's SELinux domain, so e.g. PC Display gets the hub) |
-| `./tg reboot` | reboot the goggles: the running session stops (stock UI back), syncs and hands `sys.powerctl` to init, which shuts down in order (a shell's domain may not set it, the session's may); `/proc/sysrq-trigger b` if init does not take it within 10 s. The mods come back as they were, without a RAM try |
+| `./tg reboot` | reboot the goggles: the running session stops its hub, link and apps and sets `sys.powerctl reboot` (refused to the ADB shell). The mods come back as they were, without a RAM try. The web app asks the same session over the control link (`power`) |
+| `./tg shutdown` | switch the goggles off as the power button does: the running session stops its hub, link and apps and asks DJI's SysMode for level 6, which tells the power MCU. Never a kernel power-off (`sys.powerctl shutdown`): the MCU then ignores the button until a 30 s press |
 | `./tg boot on\|off\|never` | start at power-on: `on` plants the `/cache` trigger (also re-arms after boot start paused itself, see safety.md), `off` removes it (sessions only when started), `never` is the kill switch: no session at all, at power-on or by hand (a running one stops), until `on` or `off` |
 | `./tg dev usb [on\|off\|switch]` | the tinkerglass USB mode: `on`/`off` is the setting for boot start; `switch` enters the mode now without a boot start (until the goggles restart; ADB drops for a few seconds and comes back; a session started from the shell is started again). `tg install`, `tg start` and `tg boot on` do it too (`tg dev usb off` turns the mode off) |
 | `./tg rollback` | swap back to the previous version |
 | `./tg logs [-f] [--mod=<id>] [--since=90s\|5m\|session\|<date>] [--grep=<regex>] [--all] [--bridge] [--report=file.json]` | the goggles' log; `--all`: one timeline in wall time with the PC Display bridge (`B`) and kernel (`K`, periodic chatter left out) logs; `--since=session`: from the running session's start; `--report`: every log, whole, as JSON (what the app's "Download report" saves) |
 | `./tg config <mod> [k=v...]` | show or change settings |
-| `./tg dev snap [file.png] [--scale=2]` / `./tg dev shell [--permissive] [cmd]` | screenshot of the UI (GUI plane; refused when the UI has drawn nothing since it started, never a stale picture) / root shell, stdout and stderr together, the exit code shown; `--permissive`: in a short permissive window, for what the shell may not do under enforcing (kill a session process, read or remove files with other labels) |
+| `./tg dev snap [file.png] [--scale=2]` / `./tg dev shell [cmd]` | screenshot of the UI (GUI plane; refused when the UI has drawn nothing since it started, never a stale picture) / root shell, stdout and stderr together, the exit code shown |
 | `./tg dev key DOWN DOWN OK [--snap=ui.png]` | press buttons (BACK, OK, UP, DOWN, LEFT, RIGHT), optionally screenshot afterwards |
-| `./tg uninstall [--purge] [--permissive]` | remove everything (settings kept unless `--purge`) |
+| `./tg uninstall [--purge]` | remove everything (settings kept unless `--purge`) |
 
 ## Testing a branch or a PR
 
@@ -88,7 +89,7 @@ old top-level names (`tg build`, `tg push`, …) still work but are no longer li
   or `./tg dev push` from the CLI. Without goggles, `/app/?demo=<screen>` on the dev server shows
   each screen with made-up state (`install`, `upload`, `settle`, `health`, `final`, `overview`,
   `boot-on`, `boot-paused`, `crash`, `update`, `error`, `fwdialog`, `natartos`, `connecting`,
-  `needclick`, `disconnected`; append `-untested` for the firmware warning, `#logs`/`#more` for a tab).
+  `needclick`, `disconnected`, `cast` (Screen Cast playing a recorded liveview: put a `tg screencast --out=f.h264` file at `host/web/static/demo-liveview.h264`), `network` (the same, and the Network panel with the hotspot's default password), `network-join` (joined to a network); append `-untested` for the firmware warning, `#logs`/`#more` for a tab).
 - Someone's PR, no checkout: `./tg web --pr=<n>` serves the site CI built for it (Connect, then
   "Try"), or `./tg dev push --pr=<n>` installs its bundle from the CLI. Both install into RAM; restarting
   the goggles brings back the previous state. Each PR gets its own localhost port, so it never
@@ -98,25 +99,31 @@ old top-level names (`tg build`, `tg push`, …) still work but are no longer li
 
 - [ci.yml](../.github/workflows/ci.yml): checks, tests, device build, static site; artifacts
   `bundle` and `site`. It runs once per push to a pull request and on main; a branch without a PR
-  runs by hand (`gh workflow run ci.yml --ref <branch>`). PR builds are versioned
-  `<version>-pr-<n>-<commit>` (`TG_VERSION_SUFFIX`; locally `./tg dev build` leaves it off), so the
-  goggles, the logs and the app's update check never mix them up with a release or another push.
+  runs by hand (`gh workflow run ci.yml --ref <branch>`). PR and main push builds are versioned
+  `<version>-pr-<n>-<commit>` and `<version>-dev-<commit>` respectively (`TG_VERSION_SUFFIX`;
+  locally `./tg dev build` leaves it off), so they differ from releases and other pushes.
 - Release: bump `version` in `package.json`, tag `v<version>`, push the tag →
   [release.yml](../.github/workflows/release.yml). Every release file gets a build-provenance attestation: `gh attestation verify tinkerglass-<v>.zip -R
   tinkerglass-org/tinkerglass` shows the commit and workflow run that built it (no signing keys involved).
   The one zip is the device bundle (`tg install --bundle=<zip>`) plus the built web app, a dependency-free local
   server and a README (`node serve.mjs`, then open `http://localhost:5199/app/`): [host/release](../host/release).
-- Production site: [pages.yml](../.github/workflows/pages.yml) deploys on every release tag (the only
-  entries in the Deployments list), enabled with the repository
-  variable `PAGES_ENABLED=true`; `PAGES_BASE` is `/tinkerglass` for a project page or empty for a
-  custom domain.
-- PR previews: `./tg web --pr=<n>` always works (local, CI's `site` artifact). Optional hosted
-  previews on Cloudflare Pages: [preview.yml](../.github/workflows/preview.yml) deploys every
-  successful PR build to `https://pr-<n>.<project>.pages.dev/app/` (one origin per PR) and keeps
-  one comment on the PR up to date. It is off until the variable `CF_PAGES_PROJECT` and the
-  secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` exist (setup steps in the workflow
-  header); deleting the variable turns it off, and nothing else depends on it. It only uploads
-  the static site CI built, also for forks, and never runs PR code with the secrets. CI
+- Production site: [site.yml](../.github/workflows/site.yml) deploys on every release tag to
+  Cloudflare Workers (static assets only, [host/web/wrangler.jsonc](../host/web/wrangler.jsonc)): worker
+  `tinkerglass` at `https://tinkerglass.org/`. It needs the secrets `CLOUDFLARE_API_TOKEN` and
+  `CLOUDFLARE_ACCOUNT_ID` and skips with a notice without them.
+- Development site: [dev-site.yml](../.github/workflows/dev-site.yml) deploys the latest successful
+  main push's CI site to `https://dev.tinkerglass.org/`, with a warning and "Try" first.
+  The separate worker `tinkerglass-dev` and custom domain are configured in Cloudflare;
+  [wrangler.dev.jsonc](../host/web/wrangler.dev.jsonc) records the domain. The workflow reuses
+  `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from production, skips stale builds when
+  main has moved on, and leaves the previous deployment in place if CI fails.
+- PR previews: `./tg web --pr=<n>` always works (local, CI's `site` artifact). Hosted previews
+  on Cloudflare Workers: [preview.yml](../.github/workflows/preview.yml) deploys every
+  successful PR build with `wrangler preview` to the worker `tinkerglass-previews`, at
+  `https://pr-<n>.pr-previews.tinkerglass.org/app/` (one origin per PR), and keeps one comment
+  on the PR up to date. It needs the same two secrets (setup steps in the workflow header), and
+  nothing else depends on it. It only uploads the static site CI built, also for forks, and
+  never runs PR code with the secrets. CI
   artifacts are kept 14 days.
 
 ## The web app offline and as an installed app
@@ -151,7 +158,8 @@ Where the service worker runs:
 |---|---|
 | `./tg web` (vite dev) | none; it also removes one left on `localhost:5173` from a static build |
 | `./tg web --build`, the production site, releases | yes |
-| PR previews (Cloudflare) and `./tg web --pr=<n>` | yes, as in production. Each has an origin of its own (`pr-<n>.….pages.dev`, `localhost:2xxxx`), so its caches, its installed app, the USB permission and the ADB key never mix with production's. An installed preview is named "tinkerglass preview #n (unchecked code)", with an icon in the warning colour. Running `tg web --pr=<n>` again after a new push shows the update notice like production |
+| Development site (`dev.tinkerglass.org`) | yes, isolated from production and PR previews. Its installed app is named "tinkerglass development (unstable)" and uses the warning colour |
+| PR previews (Cloudflare) and `./tg web --pr=<n>` | yes, as in production. Each has an origin of its own (`pr-<n>.pr-previews.tinkerglass.org`, `localhost:2xxxx`), so its caches, its installed app, the USB permission and the ADB key never mix with production's. An installed preview is named "tinkerglass preview #n (unchecked code)", with an icon in the warning colour. Running `tg web --pr=<n>` again after a new push shows the update notice like production |
 
 The manifest and the icons are generated at build time
 ([pwa.ts](../host/web/src/lib/pwa.ts), prerendered endpoints): its URLs are relative, so they
@@ -190,26 +198,17 @@ real deploy.
 The CLI and the web app share this code (`host/core`, `startSession` and `install`). Every
 session the host starts (`push`, `install`, `start`, `config`, the app) runs `tgd`, the modded UI, its
 mods and the apps in the stock UI's SELinux domain (`dji_services`), the domain they get at boot:
-the shell switches with `runcon` (falls back to the shell's `su` with a warning if refused).
+the shell switches with `runcon`.
 
-SELinux is enforcing as after a boot, with short permissive windows only where the ADB shell
-(`su`) needs one:
-
-- the switch into `dji_services` itself (`runcon`; under enforcing `su` may not transition).
-  The host switches back to enforcing as soon as `tgd` has detached; `tgd` first stops the stock
-  UI (a second or more), so the modded UI and the mods start enforcing;
-- an install's commit (`/vendor` remount, labels, the RAM tmpfs) and arming;
-- `/cache` writes (`tg boot on|off|never`: the trigger is `cache_file`) and
-  `tg rollback` (`/vendor` remount).
-
-Status, logs, snap, key and stop work from the ADB shell under enforcing (the data tree and its
-files are `system_data_file`; status shows the trigger as unknown, since the shell may not read
-`/cache`). After the health check every start lists the boot domain's SELinux denials since the
-start, including any from the short window (logged with `permissive=1`). `--permissive` leaves the kernel
-permissive, so nothing is refused and denials are only logged: for finding all of them at
-once (in the app: the Developer section's "Leave SELinux permissive"). A failed install stays
-permissive for debugging. Connecting changes nothing. Only the boot path itself (trigger, init,
-charger boots, timing) still needs a power-cycle.
+SELinux is permissive whenever tinkerglass runs ([safety.md](safety.md), I8): a tinkerglass boot
+is, and the host switches goggles that booted stock (BACK bypass, boot start off) once, when its
+ADB connection opens (`tg`'s `connectDevice`, the app's ADB connect and reconnect); only a reboot
+switches back. Everything after that assumes permissive (`runcon`, which `su` may not do under
+enforcing; commits; `/cache` writes; the kernel log). Where no known `selinux_state` address
+matches, the connection stays enforcing: status, logs, the support report and the shell work;
+install, start, boot mode, uninstall, rollback, `--undo` and the USB switch refuse. The control
+link needs no switch. Only the boot path itself (trigger, init, charger boots, timing) still needs
+a power-cycle.
 
 With a session running (`./tg dev push`):
 
@@ -232,6 +231,11 @@ Podman), which gets the checkout read-only and tests a copy, so nothing in the t
 this machine's `node_modules` never meet the container's (pnpm's store is a volume,
 `tinkerglass-dev-pnpm-store`). `--native` runs here regardless, `--container` forces the
 container. `tg doctor` says which way it will go.
+
+`TG_ASAN=1 pnpm test` builds the drivers of mod C code (`ccSanitized` in `host/testing.ts`) with
+ASan and UBSan, so an out-of-bounds access aborts the test. It is off by default: the ASan runtime
+of gcc 12 (the container's) crashes at random at start-up on kernels with 32-bit mmap
+randomisation, as on the CI runners.
 
 If `docker` is installed but hangs (`docker info` never returns; Docker Desktop's backend log says
 `connect tcp 192.168.65.7:2375: operation timed out`), its engine is stuck even though the Docker

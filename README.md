@@ -1,21 +1,42 @@
-# tinkerglass
+<div align="center">
 
-**Browser-managed mod platform for the DJI Goggles 3** — install, configure, and run mods over USB without modifying stock system partitions.
+<a href="https://tinkerglass.org">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img alt="tinkerglass" src="docs/images/logo-light.svg" width="400">
+  </picture>
+</a>
 
-<h2 align="center"><a href="https://tinkerglass-org.github.io/tinkerglass/app/">Launch the Web App</a></h2>
+### Mods for the DJI Goggles 3, installed from the browser
 
-<p align="center">
-  <code>tinkerglass-org.github.io/tinkerglass/app</code>
-  <br>
-  <sub>Chrome or Edge over USB (desktop or Android) · nothing to download</sub>
-</p>
+[![Latest release](https://img.shields.io/github/v/release/tinkerglass-org/tinkerglass?color=0a7266&label=release)](https://github.com/tinkerglass-org/tinkerglass/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/tinkerglass-org/tinkerglass/ci.yml?branch=main&label=CI)](https://github.com/tinkerglass-org/tinkerglass/actions/workflows/ci.yml)
+[![Firmware](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftinkerglass-org%2Ftinkerglass%2Fmain%2Fcontract%2Ffirmware.json&query=%24.latest&color=0b64a0&label=Goggles%203%20firmware)](contract/firmware.json)
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-informational)](LICENSE)
+[![Discord](https://img.shields.io/badge/Discord-join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/AVrSBjYd9y)
+
+**[Website](https://tinkerglass.org)** &nbsp;·&nbsp;
+**[Open the app](https://tinkerglass.org/app/)** &nbsp;·&nbsp;
+**[Discord](https://discord.gg/AVrSBjYd9y)** &nbsp;·&nbsp;
+**[Write a mod](docs/mods.md)**
+
+</div>
+
+---
+
+tinkerglass installs, configures and runs mods on the DJI Goggles 3 over USB. Open the web
+app in Chrome or Edge (desktop or Android), click **Install**, and the mods show up in the
+goggles' own menu. There is nothing to download and no account, the stock system partitions
+are never modified, and one click puts the goggles back the way they were.
 
 > [!WARNING]
 > **Experimental software.** tinkerglass is in early development and is not affiliated with, authorized, or endorsed by DJI. Validated on firmware `01.00.1600`; use at your own risk. See [docs/safety.md](docs/safety.md) for hardware validation status.
 
-![The tinkerglass settings on the goggles, over the stock home screen with the Aurora background](docs/images/settings-on-goggles.png)
-
-*More → tinkerglass settings on the goggles: mod settings rendered over the stock menu (captured with `./tg dev snap`).*
+<p align="center">
+  <img src="docs/images/settings-on-goggles.png" alt="The tinkerglass settings on the goggles, over the stock home screen with the Aurora background" width="720">
+  <br>
+  <sub><i>More → tinkerglass: mod settings rendered over the stock menu (captured with <code>./tg dev snap</code>).</i></sub>
+</p>
 
 ## Highlights
 
@@ -23,21 +44,48 @@
 - **Zero-install web app:** Connect via WebUSB, install in one click, and manage mods from an overview. Advanced tools (terminal, remote screen, raw status) live behind Developer mode. Works offline as an installable PWA.
 - **Scriptable CLI (`./tg`):** Build, push RAM-only tries, stream unified logs, inspect status, and test pull requests from the terminal. Every command supports `--json`.
 
-## Included Mods
+## Included mods
 
 | Mod | Description |
 |---|---|
 | [PC Display](mods/pcdisplay) | Stream a PC monitor to the goggles over USB with hardware decoding and head tracking (pairs with [eyepiece-pc](https://github.com/tinkerglass-org/eyepiece-pc)). |
 | [Background](mods/background) | Replace the home screen background with bundled presets (`tinkerglass`, `Aurora`, `Stars`, `Contours`) or a custom image. |
+| [OSD fonts](mods/osd_fonts) | Choose the typeface and the symbols of a Betaflight or INAV OSD overlay, and the typeface of the goggles' own readouts (voltage, battery, timer, bitrate; spacing and icons stay DJI's): INAV's and Betaflight's own sets, Atkinson Hyperlegible, or your own font converted in the app. |
 | [Button sounds](mods/sounds) | Customize navigation buzzer sounds (soft clicks, chimes, bubbles, wood, tick, or off) and volume while keeping stock warnings intact *(experimental)*. |
 | [template](mods/template) | Minimal starter template for authoring new mods. |
 | Core ([display](device/core/display), [menu](device/core/menu)) | Always installed: *More* menu integration, UI-hide lease, and health monitoring. |
 
-## Quick Start
+## Recon tools (experimental mods)
+
+Three read-only probe binaries ship with the experimental mods. They
+help identify what the stock DJI firmware is doing so v0.2 of each mod
+can target the right subsystem. All are safe under SELinux enforcing
+(read-only ioctls or `/proc` metadata only). Run them with
+`--help` for details.
+
+| Probe | What it finds |
+|---|---|
+| `mods/camera_pip/bin/camera_probe` | Which `/dev/v4l-subdev*` carries the Real View camera's live format |
+| `mods/font_engine/bin/font_probe` | The biggest read-only mmap regions in `dji_glasses` — candidate baked-in glyph atlases |
+| `mods/mobile_bitrate/bin/duml_probe` | DUML character-device endpoints and the daemon holding each one open |
+
+See [docs/next-session.md](docs/next-session.md) for the step-by-step
+hardware runbook.
+
+## Quick start
 
 1. Power on the goggles (firmware `01.00.1600`) and connect them over USB.
-2. Open the [web app](https://tinkerglass-org.github.io/tinkerglass/app/) (or run `./tg web` locally).
+2. Open the [web app](https://tinkerglass.org/app/) (or run `./tg web` locally).
 3. Click **Connect**, then **Install** (or **Try** for a RAM-only session that resets on reboot).
+
+On Windows, the goggles' *BULK Interface (Interface 4)* needs the WinUSB driver once ([Zadig](https://zadig.akeo.ie)).
+iPhone and iPad can't connect: iOS has no WebUSB.
+
+## Community and support
+
+- **[Discord](https://discord.gg/AVrSBjYd9y):** questions, ideas for mods, and showing what you built.
+- **[Issues](https://github.com/tinkerglass-org/tinkerglass/issues):** bugs and feature requests. `./tg logs` output and your firmware version help a lot.
+- **[Discussions](https://github.com/tinkerglass-org/tinkerglass/discussions):** longer-form questions and proposals.
 
 ## Development
 
@@ -52,7 +100,11 @@ pnpm install          # Requires Node.js >= 24
 
 Documentation: [Development & releases](docs/dev.md) · [Writing a mod](docs/mods.md) · [Architecture](docs/architecture.md) · [Safety & hardware status](docs/safety.md) · [Agent instructions](AGENTS.md)
 
-## Repository Layout
+Pull requests are welcome. Every PR is built by CI, and `./tg dev push --pr=<n>` tries its
+bundle on your goggles without installing anything.
+
+<details>
+<summary><b>Repository layout</b></summary>
 
 ```text
 contract/        Single source of truth for device paths, labels, limits, and firmware matrix
@@ -64,6 +116,8 @@ host/core/       Shared TypeScript core used by both the web app and CLI
 host/cli/        ./tg CLI
 host/web/        SvelteKit static web app
 ```
+
+</details>
 
 ## License
 

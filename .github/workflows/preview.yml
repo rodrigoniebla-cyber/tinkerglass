@@ -1,26 +1,26 @@
-# Optional: a preview site for every pull request on Cloudflare Pages.
+# Optional: a preview site for every pull request on Cloudflare Workers (previews).
 #
-# Each PR gets its own origin, https://pr-<n>.tinkerglass-prs.pages.dev/app/, so a
+# Each PR gets its own origin, https://pr-<n>.pr-previews.tinkerglass.org/app/, so a
 # preview never shares the browser's USB permission or stored ADB key with
 # production or with another PR. Every push updates the same address, the same
 # PR comment. Without it, `./tg web --pr=<n>` serves a PR's site locally.
 #
 # Setup (done once):
-#   1. Pages project for direct uploads, never the production site's project:
-#        npx wrangler pages project create tinkerglass-prs --production-branch=main
-#      (only pr-<n> branches are deployed to it, so "main" stays empty)
-#   2. Repository variable CF_PAGES_PROJECT=tinkerglass-prs and secret
-#      CLOUDFLARE_ACCOUNT_ID (the ID that `npx wrangler whoami` shows).
+#   1. A Worker "tinkerglass-previews", never the production one ("tinkerglass"), with the
+#      custom domain pr-previews.tinkerglass.org set to previews only (previews_enabled: true,
+#      enabled: false): the bare domain serves nothing, <preview>.pr-previews.tinkerglass.org
+#      serves a preview. Cloudflare creates the wildcard DNS record and certificate.
+#   2. Secret CLOUDFLARE_ACCOUNT_ID (the ID that `npx wrangler whoami` shows).
 #   3. An API token: Cloudflare dashboard → My Profile → API Tokens → Create
-#      Token → Custom token, permission Account · Cloudflare Pages · Edit, limited
+#      Token → Custom token, permission Account · Workers Scripts · Edit, limited
 #      to this account; then `gh secret set CLOUDFLARE_API_TOKEN -R tinkerglass-org/tinkerglass`
-#      and paste it. Until it exists the job skips with a notice.
-# Turn off: `gh variable delete CF_PAGES_PROJECT -R tinkerglass-org/tinkerglass`. Nothing else
-# depends on this workflow.
+#      and paste it. Until both secrets exist the job skips with a notice.
+# Nothing else depends on this workflow. Previews are public; Free allows 100 per Worker.
 #
 # Security: this runs after CI (workflow_run) with the secrets, also for PRs
 # from forks. It never checks out or runs PR code: it uploads the static site
-# CI built, and the PR number from CI must be digits only.
+# CI built (with host/web/wrangler.jsonc from the default branch), and the PR number
+# from CI must be digits only.
 name: Preview
 run-name: Preview · ${{ github.event.workflow_run.head_branch }} · ${{ github.event.workflow_run.display_title }}
 on:
@@ -33,7 +33,6 @@ permissions:
 jobs:
   deploy:
     if: >-
-      vars.CF_PAGES_PROJECT != '' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
@@ -46,13 +45,21 @@ jobs:
         run: |
           if [ -n "$TOKEN" ] && [ -n "$ACCOUNT" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
           else echo "::notice::PR preview skipped: secret CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID missing (see preview.yml)"; fi
+      # host/web/wrangler.jsonc only, from the default branch (never the PR's); without package.json,
+      # wrangler-action installs Wrangler with plain npm
+      - if: steps.ready.outputs.ok == 'true'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: /host/web/wrangler.jsonc
+          sparse-checkout-cone-mode: false
       - if: steps.ready.outputs.ok == 'true'
         uses: actions/download-artifact@v8
         with:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
           name: site
-          path: site
+          path: host/web/build
       - if: steps.ready.outputs.ok == 'true'
         uses: actions/download-artifact@v8
         with:
@@ -73,16 +80,18 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: host/web
+          wranglerVersion: "4.171.0"
           command: >-
-            pages deploy site --project-name=${{ vars.CF_PAGES_PROJECT }}
-            --branch=pr-${{ steps.pr.outputs.n }}
-            --commit-hash=${{ github.event.workflow_run.head_sha }} --commit-dirty=true
-      # The address goes in the run summary. No GitHub deployment is created: the Deployments list
-      # is for releases only (pages.yml); a PR preview is announced by its comment below.
+            preview --name pr-${{ steps.pr.outputs.n }}
+            --worker-name tinkerglass-previews
+            --tag ${{ github.event.workflow_run.head_sha }}
+      # The address goes in the run summary, and a PR preview is announced by its comment below
+      # (no GitHub deployment is created).
       - name: Record the address in the run summary
         if: steps.ready.outputs.ok == 'true'
         env:
-          URL: https://pr-${{ steps.pr.outputs.n }}.${{ vars.CF_PAGES_PROJECT }}.pages.dev/app/
+          URL: https://pr-${{ steps.pr.outputs.n }}.pr-previews.tinkerglass.org/app/
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           printf '**Preview:** %s\n\nBuilt from %s. This code is untested and potentially unsafe.\n' "$URL" "${SHA:0:8}" >> "$GITHUB_STEP_SUMMARY"
@@ -93,7 +102,7 @@ jobs:
         uses: actions/github-script@v9
         env:
           PR: ${{ steps.pr.outputs.n }}
-          URL: https://pr-${{ steps.pr.outputs.n }}.${{ vars.CF_PAGES_PROJECT }}.pages.dev/app/
+          URL: https://pr-${{ steps.pr.outputs.n }}.pr-previews.tinkerglass.org/app/
           SHA: ${{ github.event.workflow_run.head_sha }}
         with:
           script: |

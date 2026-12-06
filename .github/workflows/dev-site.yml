@@ -1,0 +1,68 @@
+# Deploy the successful main push's CI artifact, never PR code with deployment secrets.
+# Worker tinkerglass-dev and its custom domain dev.tinkerglass.org are set up in Cloudflare.
+# Deployments reuse the production site's CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
+name: Dev site
+run-name: Dev site · ${{ github.event.workflow_run.head_sha }}
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  deploy:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: dev-site
+      queue: max
+    steps:
+      - id: ready
+        name: Cloudflare secrets present?
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$TOKEN" ] && [ -n "$ACCOUNT" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Dev site deploy skipped: secret CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID missing"; fi
+      - if: steps.ready.outputs.ok == 'true'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: /host/web/wrangler.dev.jsonc
+          sparse-checkout-cone-mode: false
+      - if: steps.ready.outputs.ok == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          name: site
+          path: host/web/build
+      - id: current
+        if: steps.ready.outputs.ok == 'true'
+        name: Skip stale main builds
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { data } = await github.rest.repos.getBranch({ ...context.repo, branch: "main" });
+            const current = data.commit.sha === context.payload.workflow_run.head_sha;
+            core.setOutput("yes", String(current));
+            if (!current) core.notice("Main has moved on; skipping stale dev site.");
+      - if: steps.current.outputs.yes == 'true'
+        name: Deploy to Cloudflare Workers
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: host/web
+          wranglerVersion: "4.171.0"
+          command: deploy --config wrangler.dev.jsonc
+      - if: steps.current.outputs.yes == 'true'
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: printf '**Dev site:** https://dev.tinkerglass.org/app/\n\nBuilt from %s.\n' "${SHA:0:8}" >> "$GITHUB_STEP_SUMMARY"

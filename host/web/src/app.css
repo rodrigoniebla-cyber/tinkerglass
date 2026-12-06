@@ -78,7 +78,7 @@ h1, h2, h3 { line-height: 1.15; margin: 0; text-wrap: balance; letter-spacing: -
 h1 { font-size: clamp(32px, 5.2vw, 54px); font-weight: 780; letter-spacing: -0.03em; }
 h2 { font-size: clamp(20px, 2.4vw, 24px); font-weight: 720; }
 h3 { font-size: 16px; font-weight: 680; }
-p { margin: 0; max-width: 68ch; }
+p { margin: 0; }
 code, kbd, pre, .mono { font-family: var(--f-mono); font-size: 0.9em; }
 code { overflow-wrap: anywhere; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
@@ -158,7 +158,7 @@ button svg, .btn svg { flex: none; }
 
 label.check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
 input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); margin-top: 2px; flex: none; }
-select, input[type="text"], input[type="number"] {
+select, input[type="text"], input[type="password"], input[type="number"] {
   font: inherit; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);
 }
 pre.log { background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 12px 14px; overflow: auto; max-height: 420px; margin: 0; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
@@ -182,8 +182,8 @@ input[type="file"]::file-selector-button:hover { border-color: var(--accent); co
 /* phones and touch screens: every control is at least 44 px tall (the size of a fingertip),
    inputs use 16 px text (smaller makes mobile browsers zoom in on focus) */
 @media (pointer: coarse), (max-width: 600px) {
-  button, .btn, select, input[type="text"], input[type="number"] { min-height: 44px; }
-  select, input[type="text"], input[type="number"] { font-size: 16px; }
+  button, .btn, select, input[type="text"], input[type="password"], input[type="number"] { min-height: 44px; }
+  select, input[type="text"], input[type="password"], input[type="number"] { font-size: 16px; }
   .link { padding-block: 4px; min-width: 44px; min-height: 44px; }
   details > summary { min-height: 44px; padding-block: 10px; }
   label.check { min-height: 44px; padding-block: 10px; }

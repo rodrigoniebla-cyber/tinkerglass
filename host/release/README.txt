@@ -10,7 +10,7 @@ and click Connect. (Another port: node serve.mjs 8080 — the browser's USB perm
 per address.)
 
 What is in here
-  site/          the web app, as on https://tinkerglass-org.github.io/tinkerglass/app/
+  site/          the web app, as on https://tinkerglass.org/app/
   serve.mjs      a small local server for site/ (Node.js only)
   bundle.json,
   files/         the goggles' side (mods, runtime): `tg install --bundle=<this zip>`

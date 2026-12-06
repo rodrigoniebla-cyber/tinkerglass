@@ -16,8 +16,6 @@
 // command line but not this shell's or grep's own (which contain the pattern
 // text). One grep over all command lines: a loop running `tr` per process took
 // 8 s on the goggles.
-// Under SELinux enforcing the ADB shell can't read other domains' /proc
-// entries; the installer switches to permissive first.
 import { device } from "./contract.ts";
 import { shq, shOk, type Device } from "./device.ts";
 

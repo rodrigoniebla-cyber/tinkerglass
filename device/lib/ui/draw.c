@@ -21,6 +21,7 @@
 #define C_MUTED      0xff91a6a8u
 #define C_ACCENT     0xff5fd4c4u
 #define C_ACCENT_INK 0xff062320u
+#define C_ACCENT_BACK 0x735fd4c4u   /* the accent at 45 %: the mark's back lens */
 #define C_OFF        0xff3a4b4eu
 
 /* ---- fonts ------------------------------------------------------------- */
@@ -257,12 +258,14 @@ static void chrome(tg_ui *ui, const char *title, const char *subtitle) {
     } else {
         tg_ui_gradient(ui, C_BG_TOP, C_BG_BOTTOM);
     }
-    /* brand mark: a ring with a dot, like a lens seen from the front */
+    /* brand mark: the two lenses of docs/images/mark.svg at 56 px, the back one at 45 %
+     * (drawn first: where they overlap the front lens wins, as in the SVG) */
     int bx = PANEL_X, by = 150;
-    tg_ui_outline(ui, bx, by + 4, 56, 56, 28, 6, C_ACCENT);
+    tg_ui_outline(ui, bx + 30, by + 4, 56, 56, 28, 9, C_ACCENT_BACK);
+    tg_ui_outline(ui, bx, by + 4, 56, 56, 28, 9, C_ACCENT);
     tg_ui_rect(ui, bx + 19, by + 23, 18, 18, 9, C_ACCENT);
-    tg_ui_text(ui, TG_FONT_TITLE, bx + 84, by - 2, title, C_TEXT);
-    if (subtitle && *subtitle) tg_ui_text(ui, TG_FONT_BODY, bx + 84, by + 66, subtitle, C_MUTED);
+    tg_ui_text(ui, TG_FONT_TITLE, bx + 114, by - 2, title, C_TEXT);
+    if (subtitle && *subtitle) tg_ui_text(ui, TG_FONT_BODY, bx + 114, by + 66, subtitle, C_MUTED);
 }
 
 static void hint_line(tg_ui *ui, const char *hint) {

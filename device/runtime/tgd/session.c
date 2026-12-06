@@ -5,7 +5,8 @@
  * Boot sessions (tgd boot) additionally require: armed, no kill switch,
  * firmware build unchanged since install, bypass key not held, and fewer than
  * TG_LIMIT_BOOT_ATTEMPTS_MAX starts that never became healthy. Every check
- * runs before any mod code; every "no" leaves the stock UI alone.
+ * runs before any mod code; every "no" leaves the stock UI alone and SELinux
+ * enforcing. Then the switch to permissive (selinux.c), or no session at all.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -583,6 +584,16 @@ int cmd_session(int boot, int detach) {
         tgc_log('E', "tgd", "%s: cannot resolve %s", mode, TG_PATH_CURRENT);
         return boot ? 0 : tgd_fail("cannot resolve current version");
     }
+    /* every boot gate has passed: permissive from here, or no session */
+    if (boot && selinux_boot_permissive() < 0) {
+        tgc_log('W', "tgd", "boot: SELinux switch failed, stock UI");
+        statef(p, sizeof p, TG_FILE_ATTEMPTS);
+        tgc_write_long(p, boot_attempts);    /* nothing ran: not an attempt */
+        set_last_boot("skipped: SELinux switch failed");
+        free(preload);
+        close(lock);
+        return 0;
+    }
 
     if (!detach && !boot) {
         /* foreground start from a shell: report before blocking */
@@ -633,31 +644,39 @@ int cmd_session(int boot, int detach) {
             tgc_log('I', "tgd", "boot: stable for %ld s, attempts reset", BOOT_STABLE_MS / 1000);
         }
         runf(p, sizeof p, TG_FILE_POWER_REQ);
-        int power = tgc_exists(p);
-        if (power) {
+        char action[16] = "";
+        long action_len = tgc_read(p, action, sizeof action);
+        int power = action_len > 0 &&
+                    (!strcmp(action, "reboot\n") || !strcmp(action, "off\n"));
+        int power_off = power && !strcmp(action, "off\n");
+        if (action_len >= 0) {
+            if (action_len > 0 && !power)
+                tgc_log('W', "tgd", "ignoring invalid power request");
             unlink(p);
-            tgc_log('I', "tgd", "%s: reboot requested", mode);
         }
         runf(p, sizeof p, TG_FILE_STOP_REQ);
         if (g_term || power || tgc_exists(p)) {
             unlink(p);
-            if (!power) tgc_log('I', "tgd", "%s: stop requested", mode);
+            if (!g_term && !power) tgc_log('I', "tgd", "%s: stop requested", mode);
             cores_term_link(&cores);  /* no app starts from a host from here on */
             stop_apps();       /* before the hub (they are its clients) and the UI */
             cores_term(&cores);    /* the hub stops its hardware while the UI is handed back */
-            /* SIGTERM from init (an orderly power-off) after a healthy start:
-             * the boot was fine, the user just switched off early. A panic or
-             * a hard reset sends nothing, so those stay counted. */
-            if (!g_term) let_ui_settle(proc_age_ms(child), "the modded UI");
-            if (g_term && boot_ok_at) {
+            /* Not a failed start: a host's request (someone is in control), or init's SIGTERM
+             * after a healthy start (switched off early). A panic or a hard reset sends nothing,
+             * so those stay counted. */
+            if (!g_term && !power) let_ui_settle(proc_age_ms(child), "the modded UI");
+            int from_host = !g_term;
+            if (boot && (boot_ok_at || (from_host && !healthy))) {
                 boot_ok_at = 0;
                 statef(p, sizeof p, TG_FILE_ATTEMPTS);
                 tgc_write_long(p, 0);
-                set_last_boot("ok (shut down before the stable period)");
+                set_last_boot(from_host ? "ok (stopped from a host)" : "ok (shut down before the stable period)");
             }
+            /* Init kills a host-started session without SIGTERM (measured), so our part stops
+             * above; the UI stays and takes the shutdown like the stock one. */
+            if (power && (power_off ? tgd_power_off() : tgd_power_reboot()) == 0) break;
             kill_child(child);
-            restore_stock(power ? "rebooting" : "session stopped");
-            if (power) tgd_power_reboot();
+            restore_stock("session stopped");
             break;
         }
         /* switch (a host installed a new version while this session ran): the new version's
@@ -690,11 +709,11 @@ int cmd_session(int boot, int detach) {
             cores_finish(&cores);
             if (boot) {
                 /* the boot itself went fine; what follows is a host's update */
-                if (boot_ok_at) {
+                if (boot_ok_at || !healthy) {
                     boot_ok_at = 0;
                     statef(p, sizeof p, TG_FILE_ATTEMPTS);
                     tgc_write_long(p, 0);
-                    set_last_boot("ok (updated before the stable period)");
+                    set_last_boot("ok (updated from a host)");
                 }
                 boot = 0;
                 mode = "start";

@@ -27,9 +27,9 @@ jobs:
       - run: ./tg web --build && node host/release/pack-release.mjs out/tinkerglass-*.zip
       # Build provenance: links each release file to this commit and workflow run; anyone can check
       # a download with `gh attestation verify <file> -R <owner>/<repo>`. No signing keys to keep.
-      # GitHub offers it for public repositories (private ones need Enterprise Cloud).
-      - uses: actions/attest-build-provenance@v4
-        if: ${{ !github.event.repository.private }}
+      # Private repositories need Enterprise Cloud; attestation failure blocks publication.
+      - name: Attest release provenance
+        uses: actions/attest@v4
         with:
           subject-path: out/tinkerglass-*.zip
       - uses: softprops/action-gh-release@v3

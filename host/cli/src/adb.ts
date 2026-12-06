@@ -4,7 +4,9 @@ import { execFile, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { FirmwareInfo } from "../../core/src/contract.ts";
 import { parseRc, shq, sleep, wrapRc, type Device, type ShellResult } from "../../core/src/device.ts";
+import { connected, stayedEnforcing } from "../../core/src/selinux.ts";
 
 const ADB = process.env.ADB ?? "adb";
 
@@ -31,6 +33,9 @@ export async function adbDevices(): Promise<{ serial: string; state: string }[]>
 export class AdbDevice implements Device {
   readonly label: string;
   readonly serial: string | undefined;
+  /** set by selinux.ts `connected` */
+  firmware!: FirmwareInfo;
+  permissive = true;
   private readonly sel: string[];
 
   constructor(serial?: string) {
@@ -76,16 +81,17 @@ export class AdbDevice implements Device {
   }
 }
 
-/** The one connected goggle (or the one named by --serial / $ANDROID_SERIAL). */
+/** The one connected goggle (or the one named by --serial / $ANDROID_SERIAL), made permissive
+ *  where the firmware allows it (selinux.ts). */
 export async function connectDevice(serial?: string): Promise<AdbDevice> {
   if (!adbAvailable()) throw new Error("adb not found: install Android platform-tools (or set $ADB)");
   const want = serial ?? process.env.ANDROID_SERIAL;
   const devs = (await adbDevices()).filter((d) => d.state === "device");
-  if (want) {
-    if (!devs.some((d) => d.serial === want)) throw new Error(`device ${want} not connected (adb devices)`);
-    return new AdbDevice(want);
-  }
-  if (!devs.length) throw new Error("no ADB device: connect the goggles and run ./tg adb to enable ADB");
-  if (devs.length > 1) throw new Error(`several ADB devices (${devs.map((d) => d.serial).join(", ")}): use --serial`);
-  return new AdbDevice(devs[0].serial);
+  if (want && !devs.some((d) => d.serial === want)) throw new Error(`device ${want} not connected (adb devices)`);
+  if (!want && !devs.length) throw new Error("no ADB device: connect the goggles and run ./tg adb to enable ADB");
+  if (!want && devs.length > 1) throw new Error(`several ADB devices (${devs.map((d) => d.serial).join(", ")}): use --serial`);
+  const dev = new AdbDevice(want ?? devs[0].serial);
+  await connected(dev);
+  if (!dev.permissive) process.stderr.write(`warning: ${stayedEnforcing(dev.firmware)}\n`);
+  return dev;
 }

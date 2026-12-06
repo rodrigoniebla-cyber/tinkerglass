@@ -7,7 +7,7 @@ import type { TgdStatus } from "../src/tgd.ts";
 import { isRunning, kv, sessionPhase, sessionView, settleLeft } from "../src/session.ts";
 
 const st = (p: Partial<TgdStatus> & { info?: string | null; health?: string | null; running?: boolean }): TgdStatus => ({
-  ok: true, tgd: "x", installed: true, other_versions: [], boot_start_installed: true, boot_trigger: null,
+  ok: true, tgd: "x", installed: true, other_versions: [], boot_start_installed: true, boot_trigger: true,
   armed: false, disabled: false, attempts: 0, attempts_max: 2, build: { current: "b1", installed: "b1" },
   last_boot: null, last_crash: null, stock_ui: "stopped", vendor_ro: true, ram: false, tree: null,
   ...p,
@@ -69,7 +69,6 @@ test("boot start state: off, on, paused (ladder, firmware update, wiped hook), u
   assert.match(bootStartPause(st({ armed: true, attempts: 2 }))!, /two starts/);
   assert.equal(bootStartState(st({ armed: true, build: { current: "b2", installed: "b1" } }), true), "paused");
   assert.equal(bootStartState(st({ armed: true, boot_trigger: false }), true), "paused");
-  assert.equal(bootStartState(st({ armed: true, boot_trigger: null }), true), "on", "unreadable under enforcing is not missing");
 });
 
 test("last boot, readable", () => {

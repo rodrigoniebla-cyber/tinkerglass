@@ -25,6 +25,7 @@ export type Icon = (typeof ICONS)[number];
 export interface SiteKind {
   preview: boolean;
   pr?: string;
+  dev?: boolean;
 }
 
 export interface WebManifest {
@@ -45,8 +46,8 @@ export interface WebManifest {
 export function webManifest(site: SiteKind): WebManifest {
   const pr = site.pr ? ` #${site.pr}` : "";
   return {
-    name: site.preview ? `tinkerglass preview${pr} (unchecked code)` : "tinkerglass",
-    short_name: site.preview ? `tg preview${pr}` : "tinkerglass",
+    name: site.preview ? site.dev ? "tinkerglass development (unstable)" : `tinkerglass preview${pr} (unchecked code)` : "tinkerglass",
+    short_name: site.preview ? site.dev ? "tg dev" : `tg preview${pr}` : "tinkerglass",
     description: "Install and manage mods on DJI Goggles 3 over USB.",
     start_url: "app/",
     scope: "./",
@@ -61,24 +62,30 @@ const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 
 /** coverage of a pixel by a shape, from the signed distance (px) to its edge: 1 px anti-aliasing */
 const cover = (sd: number) => Math.min(1, Math.max(0, 0.5 - sd));
 
-/** The tinkerglass mark (the header's SVG: viewBox 32, ring r=10 with stroke 3, dot r=3.8) in
- *  white on a rounded square ("any") or a full square with the mark inside Android's safe
- *  circle ("maskable", radius 40 % of the size). Previews use the warning colour. */
+/** The two-lens mark of docs/images/mark.svg in its own units: each lens centre `lens` left and
+ *  right of the middle, ring radius `ring` with half-stroke `half`, the front lens's dot, and the
+ *  back lens at `back` opacity. Its outer edge is 190 units from the middle. */
+export const MARK = { lens: 66, ring: 104, half: 20, dot: 38, back: 0.45, edge: 190 } as const;
+
+/** The mark in white on a rounded square ("any") or a full square with the mark inside Android's
+ *  safe circle ("maskable", radius 40 % of the size). Previews use the warning colour. */
 export function iconRgba(size: number, purpose: Icon["purpose"], preview = false): Uint8Array {
   const [fr, fg, fb] = rgb(preview ? COLORS.warn : COLORS.accent);
   const [mr, mg, mb] = rgb(COLORS.accentInk);
-  const unit = ((purpose === "maskable" ? 0.27 : 0.34) * size) / 11.5;   // ring's outer edge at 27 / 34 % of the size
-  const ring = 10 * unit, half = 1.5 * unit, dot = 3.8 * unit;
+  const k = markScale(size, purpose);
+  const lens = MARK.lens * k, ring = MARK.ring * k, half = MARK.half * k, dot = MARK.dot * k;
   const c = size / 2, corner = 0.19 * size, inner = c - corner;
   const out = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const px = x + 0.5 - c, py = y + 0.5 - c;
-      const d = Math.hypot(px, py);
       const qx = Math.abs(px) - inner, qy = Math.abs(py) - inner;
       const square = purpose === "maskable" ? 1
         : cover(Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - corner);
-      const mark = Math.max(cover(Math.abs(d - ring) - half), cover(d - dot));
+      const df = Math.hypot(px + lens, py), db = Math.hypot(px - lens, py);
+      const front = Math.max(cover(Math.abs(df - ring) - half), cover(df - dot));
+      // the back lens is drawn over the front one at its opacity, in the same colour (as in the SVG)
+      const mark = front + (1 - front) * MARK.back * cover(Math.abs(db - ring) - half);
       const o = (y * size + x) * 4;
       out[o] = Math.round(fr + (mr - fr) * mark);
       out[o + 1] = Math.round(fg + (mg - fg) * mark);
@@ -88,5 +95,8 @@ export function iconRgba(size: number, purpose: Icon["purpose"], preview = false
   }
   return out;
 }
+
+/** pixels per mark unit: the mark's outer edge at 33 % (maskable) or 36 % of the icon's size */
+export const markScale = (size: number, purpose: Icon["purpose"]) => ((purpose === "maskable" ? 0.33 : 0.36) * size) / MARK.edge;
 
 export const iconPng = (icon: Icon, preview = false) => encodePng(icon.size, icon.size, iconRgba(icon.size, icon.purpose, preview));

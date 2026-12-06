@@ -74,7 +74,7 @@ started it. Which domain a part runs in depends on who started `tgd`:
 | Part | Process | Started by | Domain at boot start | Domain in a host session |
 |---|---|---|---|---|
 | boot trigger (the fixed command line) | `sh -c` under DJI's `upgrade_test` | `start_dji_system.sh` → `product_config.sh` → `start_upgrade_test.sh -r` → `upgrade_test load_cmd` → `system()` | `start_dji_system` | — |
-| `tgd boot` / `tgd start` (launcher, supervisor) | `tgd` | init (`tinkerglass_boot` in `boot.rc`, after the trigger's `ctl.loadrc`) / the ADB shell through `runcon` (`tg start`, install, RAM try, the app) | `dji_services` (exec label `dji_services_exec`) | `dji_services` too (`su` only if `runcon` is refused) |
+| `tgd boot` / `tgd start` (launcher, supervisor) | `tgd` | init (`tinkerglass_boot` in `boot.rc`, after the trigger's `ctl.loadrc`) / the ADB shell through `runcon` (`tg start`, install, RAM try, the app) | `dji_services` (exec label `dji_services_exec`) | `dji_services` too |
 | `tgd status`, `commit`, `arm`, … | short-lived `tgd` | the ADB shell | — | `su` |
 | modded UI | `dji_glasses` (DJI's binary), child of `tgd` | `tgd` (fork, exec with `LD_PRELOAD`) | `dji_services` | `dji_services` |
 | loader, `core.display`, `core.menu`, mod libraries (`background`, `sounds`) | inside that `dji_glasses` | `LD_PRELOAD` (loader first) | same as the UI | same as the UI |
@@ -86,19 +86,20 @@ started it. Which domain a part runs in depends on who started `tgd`:
 
 Consequences: everything of ours runs in `dji_services`, the stock UI's own domain, so the policy
 DJI wrote for its UI is what our code gets (see the label choices above and the known limits in
-[safety.md](safety.md)). It runs enforcing at boot and, by default, in host sessions too
-(the ADB shell is permissive only for the switch into the domain, which `su` may not do under
-enforcing, and for commits and `/cache` writes); every start reports the domain's denials ([dev.md](dev.md)). `core.display`
-and the other libraries never run as processes of their own: the menu patches EW objects and
-`core.display` changes the GUI plane's blending, both of which only the UI process can do.
+[safety.md](safety.md)). SELinux is permissive for all of it (safety.md, I8): `tgd boot` clears
+the kernel's enforce flag after its boot gates through `/dev/mem` (labelled `device`, which
+`dji_domain` may map), and a host switches goggles that booted stock when its ADB connection
+opens. No stock domain logs a denial on the goggles, so this changes nothing for DJI's services;
+mods need it (e.g. `ptrace` of the camera service). `core.display` and the other libraries
+never run as processes of their own: the menu patches EW objects and `core.display` changes the
+GUI plane's blending, both of which only the UI process can do.
 `dji_glasses`' own children (DJI's helpers) may inherit `LD_PRELOAD`; the loader and
 `core.display` stay inactive in any process where they were not initialised.
 
 The hub's socket: the policy lets `dji_domain` connect to its own Unix sockets and lets
 `dji_services` create socket files in `system_data_file` directories and execute its own
-binaries, so the hub can re-execute itself for its helper. The ADB shell's `su` may not connect
-to `dji_services`: a hub client started from the shell only gets through while the kernel is
-permissive.
+binaries, so the hub can re-execute itself for its helper. The ADB shell's `su` may connect to
+`dji_services` only while permissive, which a session always is.
 
 ## Decisions
 
@@ -128,7 +129,7 @@ Result:
   app dies, the stock GUI comes back), the `EVIOCGRAB` block (so apps can grab the buttons where
   the policy allows it), the key filter (the UI's own `read`/`__read_chk` of the input devices
   lose the button presses an app takes: all of them while the UI is hidden, only the lease's keys
-  while it shows and is not busy; under enforcing `dji_services` may not `EVIOCGRAB`, and a release
+  while it shows and is not busy, for apps that don't `EVIOCGRAB` them (under enforcing `dji_services` may not); a release
   passes only after a press the UI got), the UI's busy state (`run/display/ui_busy`: its menu, a
   panel, the quick bar or a dialog shows; found by class through the exported `__vmt_` symbols),
   the suppression of the home picture while a shown GUI lies over an app's picture (the
@@ -185,8 +186,8 @@ session (`tg start`, the app's Restart) uses the reload request the same way.
 `core.menu` starts an entry's app when `run/menu/launch.req` holds `<entry or mod id> [args]`:
 the same environment and SELinux domain as a tap (`dji_services`), the args after the entry's
 own. `tg dev open`, the PC Display panel and eyepiece-pc use it. An app started from the ADB shell
-runs as `su`, which under enforcing may not connect to the hub (no head tracking for PC
-Display). The request needs the mods running; nothing else picks it up.
+runs as `su` instead, with the shell's environment. The request needs the mods running; nothing
+else picks it up.
 
 ### No panic combo
 
@@ -232,7 +233,7 @@ control link by itself. The mode then lasts until the goggles restart. A RAM try
 | 2 | DJI's mass storage | SD card |
 | 3–7 | DJI's five bulk channels, unchanged | 4 is DUML (`/bulk/pc`) |
 | 8 | ADB | maintenance; up without a DUML enable |
-| 9 | `ffs.tgv`, video | whoever streams |
+| 9 | `ffs.tgv`, video | one streaming program at a time (PC Display or Screen Cast; `run/video.lock`, `device/lib/usbvideo`) |
 
 Control 0 and control 1 are identical: same protocol, same data. The two exist so a browser and
 a PC app can be connected at the same time; each USB interface is held by one program. Video is
@@ -258,8 +259,10 @@ the only interface with its own purpose. DJI's RNDIS is left out: the controller
 
 `core.link` (`tinkerglass_link`, started by `tgd` with every session) serves control 0 and 1 with
 the protocol of [contract/tinkerglass-control.proto](../contract/tinkerglass-control.proto)
-(protobuf in a small frame, one message per bulk transfer; nanopb on the goggles, a hand-written
-client in [link.ts](../host/core/src/link.ts), prost in eyepiece-pc). It is what a client uses
+(protobuf in a small frame, one message per bulk transfer; nanopb on the goggles, ts-proto's
+generated code under [link.ts](../host/core/src/link.ts), prost in eyepiece-pc; `./tg dev proto`
+regenerates both, while `./tg dev proto --ts-only` regenerates only TypeScript using Node).
+CI checks the generated TypeScript against the committed files. It is what a client uses
 for everything a user sees or changes; ADB stays for what needs a root shell.
 
 | Request | What it does |
@@ -271,6 +274,7 @@ for everything a user sees or changes; ADB stays for what needs a root shell.
 | `disk_usage` | `df -k` of the mounted block devices |
 | `reload` | a fresh UI with the mods (`run/reload.req`) |
 | `launch` | an app, as a tap in the menu starts it (below) |
+| `power` | reboot, or switch off as the power button does: the session does it, as for `tgd power` (`run/power.req`; it stops the apps, the hub and the link first, so the answer comes before the link closes; `CODE_NO_UI` when no session runs). No capability: older goggles answer `CODE_UNKNOWN_REQUEST` |
 
 A client may `Subscribe` to events: `status` (the session's run files or tgd's state changed) and
 `config` (a mod's settings changed, from any client or the goggles' menu). An event names what
@@ -293,9 +297,12 @@ parses the tail of that log — there is no `/sys/class/power_supply` and no bat
 build. Both the session's domain and the ADB shell may read the log (measured).
 
 What stays ADB: install, update, uninstall, start and stop, start at power-on, the kill switch,
-the support report (it includes the kernel's SELinux denials), the root terminal and the remote
+the support report, the root terminal and the remote
 screen. The web app connects ADB for such a step and releases it right after; `tg` always uses
 ADB (on Windows, libusb would open every interface of the goggles, the control interfaces too).
+The web app reboots or switches off over the link only (older goggles answer
+`CODE_UNKNOWN_REQUEST`); `tg reboot` and `tg shutdown` ask the same session through ADB's
+`tgd power` until `tg` speaks the control protocol too (#42).
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.
 
@@ -365,7 +372,7 @@ Some hardware has room for one user at a time:
 |---|---|---|
 | Head IMU attitude | one on/off switch on the MCU; the stream goes to one bus address (`test:3`); a second user's "stop" breaks the first, a forgotten stop floods the system log | shared stream: the first subscriber starts it, the last one (or its death, when its socket closes) stops it; 100 Hz fan-out (**implemented**) |
 | Screen (video plane + GUI hidden or shown over it) | one plane, one GUI lease | exclusive "foreground" grant; ends when the app exits or dies (not yet: `core.display`'s lease) |
-| Buttons | `EVIOCGRAB` is exclusive, and refused to `dji_services` under enforcing | the foreground app reads them; core.display's key filter keeps them from the hidden UI; BACK ends the grant if the app doesn't (not yet) |
+| Buttons | `EVIOCGRAB` is exclusive (and refused to `dji_services` under enforcing; sessions are permissive) | the foreground app reads them; core.display's key filter keeps them from the hidden UI; BACK ends the grant if the app doesn't (not yet) |
 
 Decision: this is **core, not extensible**. One process, `hub`, started and restarted by `tgd`
 with each session, outside `dji_glasses` (a crash never takes the UI down). Its providers are

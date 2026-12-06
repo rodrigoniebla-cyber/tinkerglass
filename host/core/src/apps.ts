@@ -1,7 +1,6 @@
 // Starting a mod's app (an entry of the goggles' More menu) from a host: core.menu picks up
-// run/menu/launch.req and starts the app exactly as a tap does, in the UI's SELinux domain.
-// An app started from the ADB shell instead runs as `su`, which under enforcing may not use
-// the hub (no head tracking for PC Display).
+// run/menu/launch.req and starts the app exactly as a tap does, in the UI's SELinux domain and
+// environment (an app started from the ADB shell runs as `su`, with the shell's).
 import { device, devPath } from "./contract.ts";
 import { shq, sleep, type Device } from "./device.ts";
 
