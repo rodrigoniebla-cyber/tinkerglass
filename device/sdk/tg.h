@@ -95,6 +95,12 @@ typedef struct tg_menu_item {
     void (*on_select)(void *ctx);
     void *ctx;
     int priority;            /* lower = higher up */
+    /* submenu: an item with group=1 is a folder (taps open its own list of children
+     * and show a Back entry at the top). A leaf with parent set to a group id lives
+     * under that group and never appears at the top level. Leave both unset for a
+     * top-level entry. */
+    const char *parent;      /* group id this leaf lives under; NULL for top-level */
+    int group;               /* 1 = this item is a submenu folder */
 } tg_menu_item;
 
 typedef struct tg_menu_api {

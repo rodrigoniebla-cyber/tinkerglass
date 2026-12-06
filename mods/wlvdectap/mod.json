@@ -38,12 +38,20 @@
   },
   "menu": [
     {
+      "id": "wlvdectap",
+      "label": "WL Vdec Tap",
+      "icon": "assets/icon.rgba",
+      "priority": 241,
+      "group": true
+    },
+    {
       "label": "WL Vdec Tap",
       "subtitle": "Experimental: pre-decoder drone video to a PC",
       "icon": "assets/icon.rgba",
       "run": "wlvdectap_bridge",
       "args": [],
-      "priority": 241
+      "priority": 241,
+      "parent": "wlvdectap"
     }
   ],
   "assets": [

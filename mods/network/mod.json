@@ -33,6 +33,13 @@
   },
   "menu": [
     {
+      "id": "network",
+      "label": "Network",
+      "icon": "assets/icon.rgba",
+      "priority": 260,
+      "group": true
+    },
+    {
       "label": "Network",
       "subtitle": "Turn the goggles' hotspot or Wi-Fi connection on or off (Mode in settings)",
       "run": "network",
@@ -40,7 +47,8 @@
         "toggle"
       ],
       "priority": 260,
-      "icon": "assets/icon.rgba"
+      "icon": "assets/icon.rgba",
+      "parent": "network"
     }
   ],
   "config": {

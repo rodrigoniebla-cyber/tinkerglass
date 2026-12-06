@@ -85,7 +85,7 @@ test("selection adds core modules and requirements; defaults skip experimental m
 test("menu file: one line per entry with install-relative paths", async () => {
   const b = await fixture();
   const line = menuText(b.meta.mods).trim();
-  assert.equal(line, "pcdisplay.0\t200\tPC Display\tmonitor\tmods/pcdisplay/assets/icon.rgba\tmods/pcdisplay/bin/bridge\t-b");
+  assert.equal(line, "pcdisplay.0\t200\tPC Display\tmonitor\tmods/pcdisplay/assets/icon.rgba\tmods/pcdisplay/bin/bridge\t-b\t\t0");
 });
 
 test("plan: loader first, core in fixed order, the boot rc in every version", async () => {

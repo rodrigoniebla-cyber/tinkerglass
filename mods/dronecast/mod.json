@@ -39,12 +39,20 @@
   },
   "menu": [
     {
+      "id": "dronecast",
+      "label": "Drone Cast",
+      "icon": "assets/icon.rgba",
+      "priority": 240,
+      "group": true
+    },
+    {
       "label": "Drone Cast",
       "subtitle": "Experimental: drone LiveView to a PC",
       "icon": "assets/icon.rgba",
       "run": "dronecast_bridge",
       "args": [],
-      "priority": 240
+      "priority": 240,
+      "parent": "dronecast"
     }
   ],
   "assets": [

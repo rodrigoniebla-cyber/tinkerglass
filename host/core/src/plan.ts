@@ -59,18 +59,23 @@ export interface Plan {
   bootStart: boolean;       // arm boot start after the install
 }
 
-/** One line per menu entry: id, priority, label, subtitle, icon, run, args. */
+/** One line per menu entry: id, priority, label, subtitle, icon, run, args, parent, group.
+ * The last two are optional for backward compat; a group row leaves run and args empty. */
 export function menuText(mods: BundleMod[]): string {
   const clean = (s: string) => s.replace(/[\t\r\n]/g, " ").trim();
   const rows: { prio: number; line: string }[] = [];
   for (const m of mods) {
     const root = modRoot(m.manifest.id);
     (m.manifest.menu ?? []).forEach((e, i) => {
+      const id = e.group && e.id ? `${m.manifest.id}.${e.id}` : `${m.manifest.id}.${i}`;
+      const parent = e.parent ? `${m.manifest.id}.${e.parent}` : "";
+      const run = e.group ? "" : `${root}/bin/${e.run}`;
+      const args = e.group ? "" : (e.args ?? []).join(" ");
       rows.push({
         prio: e.priority ?? 500,
         line: [
-          `${m.manifest.id}.${i}`, String(e.priority ?? 500), clean(e.label), clean(e.subtitle ?? ""),
-          e.icon ? `${root}/${e.icon}` : "", `${root}/bin/${e.run}`, (e.args ?? []).join(" "),
+          id, String(e.priority ?? 500), clean(e.label), clean(e.subtitle ?? ""),
+          e.icon ? `${root}/${e.icon}` : "", run, args, parent, e.group ? "1" : "0",
         ].join("\t"),
       });
     });

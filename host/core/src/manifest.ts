@@ -6,9 +6,16 @@ export interface MenuEntry {
   label: string;
   subtitle?: string;
   icon?: string;          // file in the mod's assets (NC01 RGBA)
-  run: string;            // name of one of build.bins
+  run?: string;           // name of one of build.bins; omitted on a `group`
   args?: string[];
   priority?: number;
+  /* submenu: a `group` entry is a folder (tapping opens its own list on the goggles,
+   * with a Back entry at the top). Other entries may set `parent` to the group's `id`
+   * so they live under that group instead of at the top of the More menu. A group
+   * entry needs `id` (and may skip `run`/`args`). */
+  id?: string;
+  group?: boolean;
+  parent?: string;
 }
 
 export interface ConfigField {
@@ -87,9 +94,19 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   for (const b of bins) if (!/^[a-z][a-z0-9_]{0,31}$/.test(b)) fail(`bad binary name ${b}`);
   for (const u of [x.build?.preload, ...Object.values(x.build?.bins ?? {})])
     for (const l of u?.use ?? []) if (!(SDK_LIBS as readonly string[]).includes(l)) fail(`unknown SDK library ${l}`);
+  const groupIds = new Set<string>();
+  for (const e of x.menu ?? []) if (e.group && e.id) groupIds.add(e.id);
   for (const e of x.menu ?? []) {
     if (!e.label) fail("menu entry without label");
-    if (!bins.includes(e.run)) fail(`menu entry runs unknown binary ${e.run}`);
+    if (e.group) {
+      if (!e.id || !KEY.test(e.id)) fail(`group menu entry needs a lower-case id`);
+      if (e.run || e.args) fail(`group menu entry ${e.id} must not set run/args`);
+      if (e.parent) fail(`group menu entry ${e.id} must not have a parent`);
+    } else {
+      if (!e.run) { fail(`menu entry ${e.label}: run is required (or set group: true)`); continue; }
+      if (!bins.includes(e.run)) fail(`menu entry runs unknown binary ${e.run}`);
+    }
+    if (e.parent && !groupIds.has(e.parent)) fail(`menu entry parent ${e.parent} is not a group in this mod`);
     for (const a of e.args ?? []) if (!ARG.test(a)) fail(`bad menu argument ${a}`);
   }
   for (const [k, f] of Object.entries(x.config ?? {})) {

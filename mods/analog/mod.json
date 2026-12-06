@@ -38,34 +38,44 @@
   ],
   "menu": [
     {
-      "label": "Analog FPV: enable",
+      "id": "analog",
+      "label": "Analog FPV",
+      "icon": "assets/icon.rgba",
+      "priority": 310,
+      "group": true
+    },
+    {
+      "label": "Enable",
       "subtitle": "Overlay dji.json, switch pigeon variant",
       "run": "analog_overlay",
       "args": [
         "enable"
       ],
       "priority": 310,
-      "icon": "assets/icon.rgba"
+      "icon": "assets/icon.rgba",
+      "parent": "analog"
     },
     {
-      "label": "Analog FPV: disable",
+      "label": "Disable",
       "subtitle": "Remove overlay, restore wa520",
       "run": "analog_overlay",
       "args": [
         "disable"
       ],
       "priority": 311,
-      "icon": "assets/icon.rgba"
+      "icon": "assets/icon.rgba",
+      "parent": "analog"
     },
     {
-      "label": "Analog FPV: status",
+      "label": "Status",
       "subtitle": "Check current state",
       "run": "analog_overlay",
       "args": [
         "status"
       ],
       "priority": 312,
-      "icon": "assets/icon.rgba"
+      "icon": "assets/icon.rgba",
+      "parent": "analog"
     }
   ]
 }

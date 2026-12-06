@@ -82,12 +82,20 @@ __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
 
     const tg_menu_api *menu = H->service_get(TG_SERVICE_MENU, TG_MENU_VERSION);
     if (menu) {
-        tg_menu_item on = { .id = "no_poweroff.on", .label = "No idle power-off: on",
-                            .subtitle = "Hold a wake-lock", .on_select = on_select_on, .priority = 420 };
-        tg_menu_item off = { .id = "no_poweroff.off", .label = "No idle power-off: off",
-                             .subtitle = "Release the wake-lock", .on_select = on_select_off, .priority = 421 };
-        tg_menu_item st = { .id = "no_poweroff.status", .label = "No idle power-off: status",
-                            .subtitle = "Is the wake-lock held", .on_select = on_select_status, .priority = 422 };
+        /* one top-level entry; its submenu holds on/off/status */
+        tg_menu_item group = { .id = "no_poweroff", .label = "No idle power-off",
+                               .icon_path = "mods/no_poweroff/assets/icon.rgba",
+                               .priority = 420, .group = 1 };
+        tg_menu_item on = { .id = "no_poweroff.on", .label = "On",
+                            .subtitle = "Hold a wake-lock", .on_select = on_select_on,
+                            .parent = "no_poweroff", .priority = 1 };
+        tg_menu_item off = { .id = "no_poweroff.off", .label = "Off",
+                             .subtitle = "Release the wake-lock", .on_select = on_select_off,
+                             .parent = "no_poweroff", .priority = 2 };
+        tg_menu_item st = { .id = "no_poweroff.status", .label = "Status",
+                            .subtitle = "Is the wake-lock held", .on_select = on_select_status,
+                            .parent = "no_poweroff", .priority = 3 };
+        menu->add(&group);
         menu->add(&on);
         menu->add(&off);
         menu->add(&st);

@@ -56,9 +56,9 @@ test("the settings app gets the picture choice", () => {
 
 test("the mod ships its pictures as assets and compiles no generator", () => {
   assert.deepEqual(manifest.build!.preload!.src, ["background.c"]);
-  assert.deepEqual(manifest.assets, ["assets/*.jpg"]);
-  const files = presets().map(([, slug]) => `${slug}.jpg`).sort();
-  assert.deepEqual(readdirSync(ASSETS).sort(), files, "one picture per preset, nothing else");
+  assert.deepEqual(manifest.assets, ["assets/*.jpg", "assets/icon.rgba"]);
+  const files = [...presets().map(([, slug]) => `${slug}.jpg`), "icon.rgba"].sort();
+  assert.deepEqual(readdirSync(ASSETS).sort(), files, "one picture per preset plus the mod icon, nothing else");
 });
 
 test("every preset is a 1920x1080 baseline JPEG built like DJI's own pictures, and small", () => {
