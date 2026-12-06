@@ -10,6 +10,8 @@ import { SKIP_WAITING } from "./offline.ts";
 export const BUSY_LOCK = "tinkerglass-busy";
 /** how often an open page asks the server for a new version (browsers also check on every visit) */
 const CHECK_MS = 30 * 60_000;
+/** a new version that finishes installing this soon after the page opened switches without asking, if idle */
+const AUTO_MS = 10_000;
 
 class Updates {
   /** a new version is installed and waits for a reload */
@@ -23,6 +25,9 @@ class Updates {
   /** "Later": hidden until the next new version */
   dismissed = $state(false);
   private switching = false;
+  /** set by the layout: nothing is connected or running (not imported here: app.svelte.ts imports this file) */
+  idle: () => boolean = () => false;
+  private readonly loaded = Date.now();
 
   async start() {
     const sw = typeof navigator !== "undefined" ? navigator.serviceWorker : undefined;
@@ -46,7 +51,12 @@ class Updates {
     const track = (w: ServiceWorker | null) => {
       if (!w) return;
       const check = () => {
-        if (w.state === "installed" && sw.controller) { this.waiting = w; this.dismissed = false; }
+        if (w.state === "installed" && sw.controller) {
+          this.waiting = w;
+          this.dismissed = false;
+          // at page load, with nothing connected, switch right away instead of asking
+          if (Date.now() - this.loaded < AUTO_MS && this.idle()) void this.reload();
+        }
         if (w.state === "redundant" && this.waiting === w) this.waiting = null;
       };
       check();

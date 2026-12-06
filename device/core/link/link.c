@@ -14,9 +14,9 @@
  *
  * Requests: launch, status (with tgd's), settings (through the writer every client shares,
  * tgc_cfg_*), files (read anything readable here; write anywhere but /system and /vendor, whole
- * files only: next to it, then renamed), disk usage, UI reload. Events: a subscriber hears when
- * the session's state or a mod's settings changed (an event thread per interface looks twice a
- * second).
+ * files only: next to it, then renamed), disk usage, UI reload, reboot or power-off. Events: a
+ * subscriber hears when the session's state or a mod's settings changed (an event thread per
+ * interface looks twice a second).
  *
  * One thread per interface: open the two endpoint files (ep1 host to goggles, ep2 goggles to
  * host; tg-usbd holds ep0), read one framed message per transfer, answer, repeat; reopen after
@@ -519,6 +519,26 @@ static void do_reload(response *r) {
     lg('I', "UI reload requested");
 }
 
+/* The session does it (tgc_power_request), as for `tgd power`: it stops this link on the way, after
+ * this answer is out. */
+static void do_power(const tinkerglass_control_v1_Power *q, response *r) {
+    int off = q->action == tinkerglass_control_v1_PowerAction_POWER_ACTION_OFF;
+    if (!off && q->action != tinkerglass_control_v1_PowerAction_POWER_ACTION_REBOOT) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "Power needs an action: reboot or off");
+        return;
+    }
+    if (tgc_power_request(off) < 0) {
+        if (errno == ESRCH)
+            set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI,
+                    "no session runs: the session %s the goggles, so the mods have to be running",
+                    off ? "switches off" : "reboots");
+        else
+            set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot ask the session: %s", strerror(errno));
+        return;
+    }
+    lg('I', "%s requested", off ? "power-off" : "reboot");
+}
+
 /* ---- files --------------------------------------------------------------------------------- */
 
 #define FILE_CHUNK 12288
@@ -528,21 +548,22 @@ static int below(const char *path, const char *dir) {
     return !strncmp(path, dir, l) && (path[l] == '/' || !path[l]);
 }
 
-/* an absolute path without "." or ".." parts */
+/* an absolute path without empty, "." or ".." parts: "//system/x" is /system/x to the kernel,
+ * but not to below() */
 static int clean_path(const char *p) {
     if (p[0] != '/') return 0;
-    for (const char *s = p; *s;) {
-        while (*s == '/') s++;
+    if (!p[1]) return 1;
+    for (const char *s = p + 1;;) {
         size_t l = strcspn(s, "/");
-        if ((l == 1 && s[0] == '.') || (l == 2 && s[0] == '.' && s[1] == '.')) return 0;
-        s += l;
+        if (!l || (l == 1 && s[0] == '.') || (l == 2 && s[0] == '.' && s[1] == '.')) return 0;
+        if (!s[l]) return 1;
+        s += l + 1;
     }
-    return 1;
 }
 
 static void do_read_file(const tinkerglass_control_v1_ReadFile *q, response *r) {
     if (!clean_path(q->path)) {
-        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "ReadFile needs an absolute path without . or ..");
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "ReadFile needs an absolute path without empty, . or .. parts");
         return;
     }
     char real[TGC_PATH_MAX];
@@ -579,7 +600,7 @@ static void do_read_file(const tinkerglass_control_v1_ReadFile *q, response *r) 
 
 static void do_write_file(const tinkerglass_control_v1_WriteFile *q, response *r) {
     if (!clean_path(q->path) || q->path[1] == 0) {
-        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "WriteFile needs an absolute path without . or ..");
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "WriteFile needs an absolute path without empty, . or .. parts");
         return;
     }
     if (below(q->path, "/system") || below(q->path, "/vendor")) {
@@ -755,6 +776,7 @@ static void handle_request(const tinkerglass_control_v1_Request *q, response *r)
     case tinkerglass_control_v1_Request_reload_tag: do_reload(r); break;
     case tinkerglass_control_v1_Request_get_schema_tag: do_get_schema(&q->body.get_schema, r); break;
     case tinkerglass_control_v1_Request_install_tag: do_install(&q->body.install, r); break;
+    case tinkerglass_control_v1_Request_power_tag: do_power(&q->body.power, r); break;
     default:
         set_msg(r, tinkerglass_control_v1_Code_CODE_UNKNOWN_REQUEST,
                 "this tinkerglass version does not know that request (update the mods)");

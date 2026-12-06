@@ -34,7 +34,10 @@
 
   const presets = $derived((manifest.config?.picture.options ?? []).filter((o) => pictureOf(o)));
   const minePath = dataPath("background", FILE);
-  const locked = $derived(!!app.busy || working);
+  // A live setting (this picture is one) can be written while an install's final check still runs:
+  // the mods already run and the write touches no /vendor file. A click in that window used to be
+  // ignored without a word (the tiles looked enabled), right after a fresh install.
+  const locked = $derived(working || (!!app.busy && !app.finalCheck));
 
   const toUrl = (bytes: Uint8Array) => URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/jpeg" }));
   function setMine(url: string | null) { if (mine) URL.revokeObjectURL(mine); mine = url; }
@@ -67,15 +70,21 @@
     };
   });
 
+  /** no way to the goggles: say so instead of ignoring the click */
+  function notConnected() {
+    app.error = "Not connected to the goggles: connect again (reload the page if that fails), then change the background.";
+  }
+
   async function choose(name: string) {
-    if (!app.g || chosen === name) return;
+    if (!app.g) { notConnected(); return; }
+    if (chosen === name) return;
     await app.setConfig("background", { picture: name });
     if (!app.error) chosen = name;
   }
 
   // upload first, then choose it: the mod never sees "My picture" without the picture
   async function upload(f: File) {
-    if (!app.g) return;
+    if (!app.g) { notConnected(); return; }
     working = true;
     try {
       const jpg = await toScreenJpeg(f, fit);
@@ -108,7 +117,7 @@
   }
 
   async function remove() {
-    if (!app.g) return;
+    if (!app.g) { notConnected(); return; }
     working = true;
     try {
       await app.removeData("background", FILE);
@@ -168,4 +177,7 @@
   .empty { display: grid; place-items: center; border: 1px dashed var(--line-strong); color: var(--muted); font-size: 22px; box-sizing: border-box; }
   .acts { gap: 6px 14px; }
   .fit { display: inline-flex; gap: 10px; }
+  /* locked by an operation (a disabled control must look disabled: a click that does nothing
+     without a hint is what "the background could not be changed" looked like) */
+  button:disabled, .link:disabled, .fit input:disabled { opacity: 0.45; cursor: not-allowed; }
 </style>

@@ -13,6 +13,7 @@
  * back (and closes from the first page), back held closes from anywhere.
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,8 +129,27 @@ static void change(field_t *f, int dir) {
     }
 }
 
+/* The list ends with what acts on tinkerglass itself, not on a mod's settings: the session stops
+ * for this power-on, or for good (the kill switch), or the goggles restart. All three end this
+ * app: the session stops it with the rest. */
+enum { ACT_NONE = -1, ACT_REBOOT, ACT_STOP, ACT_OFF };
+#define ACTIONS 3
+
 #define HINT_MODS "Up/Down  choose   ·   OK  open   ·   Back  close"
 #define HINT_FIELDS "Up/Down  choose   ·   Left/Right  change   ·   Back  done"
+
+/* Ask the session (the file it watches; the settings app runs in the session's domain, so it
+ * may read and write its run dir): 1 written. */
+static int request(const char *dir, const char *file, const char *what) {
+    char p[TGC_PATH_MAX];
+    tgc_join(p, sizeof p, dir, file);
+    if (tgc_write_str(p, what) < 0) {
+        tgc_log('E', "settings", "cannot write %s: %s", p, strerror(errno));
+        return 0;
+    }
+    tgc_log('I', "settings", "%s requested", file);
+    return 1;
+}
 
 int main(void) {
     tgc_log('I', "settings", "start");
@@ -139,18 +159,25 @@ int main(void) {
     tg_ui *ui = tg_ui_open_popup("settings");
     if (!ui) return 1;
 
-    int page = -1;                 /* -1: list of mods, else index of the mod */
-    int sel_mod = 0, sel = 0, changed = 0;
+    static const struct { const char *label, *detail; } acts[ACTIONS] = {
+        { "Reboot the goggles", "They restart with the mods as they are" },
+        { "Stop the mods for now", "Off until the next power-on; start at power-on stays" },
+        { "Turn tinkerglass off", "No start at power-on either, until turned back on" },
+    };
+    int page = -1;                 /* -1: the list (mods and the actions), else index of the mod */
+    int sel_mod = 0, sel = 0, changed = 0, done = ACT_NONE;
     for (;;) {
-        tg_ui_item items[MAX_FIELDS > MAX_MODS ? MAX_FIELDS : MAX_MODS];
-        char details[MAX_MODS][TXT];
+        tg_ui_item items[MAX_FIELDS > MAX_MODS + ACTIONS ? MAX_FIELDS : MAX_MODS + ACTIONS];
+        char details[MAX_MODS + ACTIONS][TXT];
         if (page < 0) {
-            for (int i = 0; i < g_nmods; i++) {
-                snprintf(details[i], TXT, "%d setting%s", g_mods[i].nf, g_mods[i].nf == 1 ? "" : "s");
-                items[i] = (tg_ui_item){ g_mods[i].name, details[i], NULL, TG_ITEM_LINK, 0, 0, 0 };
+            int n = 0;
+            for (int i = 0; i < g_nmods; i++, n++) {
+                snprintf(details[n], TXT, "%d setting%s", g_mods[i].nf, g_mods[i].nf == 1 ? "" : "s");
+                items[n] = (tg_ui_item){ g_mods[i].name, details[n], NULL, TG_ITEM_LINK, 0, 0, 0 };
             }
-            if (!g_nmods) tg_ui_message(ui, "Settings", "None of the installed mods has settings.");
-            else tg_ui_list(ui, "Settings", "tinkerglass mods", items, g_nmods, sel_mod, HINT_MODS);
+            for (int i = 0; i < ACTIONS; i++, n++)
+                items[n] = (tg_ui_item){ acts[i].label, acts[i].detail, NULL, TG_ITEM_LINK, 0, 0, 0 };
+            tg_ui_list(ui, "Settings", "tinkerglass", items, n, sel_mod, HINT_MODS);
         } else {
             modset_t *m = &g_mods[page];
             for (int i = 0; i < m->nf; i++) {
@@ -174,11 +201,34 @@ int main(void) {
         int k = tg_ui_key(ui, -1);
         if (k == TG_UI_EXIT) break;
         if (page < 0) {
+            int n = g_nmods + ACTIONS;
             if (k == TG_UI_BACK) break;
-            if (!g_nmods) continue;
-            if (k == TG_UI_UP) sel_mod = (sel_mod + g_nmods - 1) % g_nmods;
-            else if (k == TG_UI_DOWN) sel_mod = (sel_mod + 1) % g_nmods;
-            else if (k == TG_UI_OK || k == TG_UI_RIGHT) { page = sel_mod; sel = 0; }
+            if (k == TG_UI_UP) sel_mod = (sel_mod + n - 1) % n;
+            else if (k == TG_UI_DOWN) sel_mod = (sel_mod + 1) % n;
+            else if (k == TG_UI_OK || k == TG_UI_RIGHT) {
+                if (sel_mod < g_nmods) { page = sel_mod; sel = 0; continue; }
+                int act = ACT_REBOOT + (sel_mod - g_nmods);
+                if (act == ACT_REBOOT) {
+                    tg_ui_message(ui, "Reboot the goggles?", "OK restarts them; Back cancels.");
+                    tg_ui_present(ui);
+                    int a = tg_ui_key(ui, -1);
+                    if (a == TG_UI_EXIT || a == TG_UI_BACK) continue;
+                    if (tgc_power_request(0) == 0) done = ACT_REBOOT;
+                    else tgc_log('E', "settings", "cannot request the reboot: %s", strerror(errno));
+                } else if (act == ACT_STOP) {
+                    if (request(TG_PATH_RUN, TG_FILE_STOP_REQ, "stop\n")) done = ACT_STOP;
+                } else {
+                    tg_ui_message(ui, "Turn tinkerglass off?",
+                                  "No mods now or at power-on, until you turn them back on from the "
+                                  "web app or `tg boot on`. OK turns them off; Back cancels.");
+                    tg_ui_present(ui);
+                    int a = tg_ui_key(ui, -1);
+                    if (a == TG_UI_EXIT || a == TG_UI_BACK) continue;
+                    /* the kill switch first: a stop that lands alone must not start again */
+                    if (request(TG_PATH_STATE, TG_FILE_DISABLED, "disabled\n")) done = ACT_OFF;
+                    if (request(TG_PATH_RUN, TG_FILE_STOP_REQ, "stop\n")) done = ACT_OFF;
+                }
+            }
         } else {
             modset_t *m = &g_mods[page];
             if (k == TG_UI_BACK) { page = -1; continue; }
@@ -197,7 +247,20 @@ int main(void) {
         }
     }
 
-    if (changed) {
+    if (done == ACT_REBOOT) {
+        tg_ui_message(ui, "Rebooting…", "The goggles restart with the mods as they are.");
+        tg_ui_present(ui);
+        usleep(1500000);
+    } else if (done == ACT_STOP) {
+        tg_ui_message(ui, "Stopping the mods…", "The normal menu comes back. Start at power-on stays as it is.");
+        tg_ui_present(ui);
+        usleep(800000);
+    } else if (done == ACT_OFF) {
+        tg_ui_message(ui, "Turning tinkerglass off…",
+                      "The normal menu comes back, here and at every power-on, until you turn it on again.");
+        tg_ui_present(ui);
+        usleep(800000);
+    } else if (changed) {
         tg_ui_message(ui, "Applying…", "The menu restarts with your settings.");
         tg_ui_present(ui);
         usleep(600000);

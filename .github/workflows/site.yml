@@ -1,0 +1,67 @@
+# Production site from a release: every tag v* (see release.yml) deploys to Cloudflare Workers
+# (static assets, worker "tinkerglass", custom domain tinkerglass.org; config: host/web/wrangler.jsonc).
+# Needs the secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (see preview.yml); without them
+# the deploy skips with a notice.
+name: Site
+run-name: Site · deploy from ${{ github.ref_name }}
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: site
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: ./tg dev build
+      - run: ./tg web --build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: host/web/build
+          retention-days: 14
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - id: ready
+        name: Cloudflare secrets present?
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$TOKEN" ] && [ -n "$ACCOUNT" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Site deploy skipped: secret CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID missing"; fi
+      # only host/web/wrangler.jsonc: without package.json, wrangler-action installs Wrangler with plain npm
+      # (pnpm would refuse to add it to the workspace root)
+      - if: steps.ready.outputs.ok == 'true'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: /host/web/wrangler.jsonc
+          sparse-checkout-cone-mode: false
+      - if: steps.ready.outputs.ok == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: host/web/build
+      - if: steps.ready.outputs.ok == 'true'
+        name: Deploy to Cloudflare Workers
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: host/web
+          wranglerVersion: "4.171.0"
+          command: deploy

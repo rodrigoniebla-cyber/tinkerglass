@@ -108,6 +108,17 @@ export function discoverMods(root: string): { dir: string; manifest: Manifest }[
   });
 }
 
+/** The mods a bundle carries: experimental ones only when asked for (--experimental, or
+ * --only naming the mod), and --only leaves out every optional mod it does not name. */
+export function modsForBuild<T extends { manifest: Manifest }>(
+  mods: T[],
+  opts: { only?: string[]; experimental?: boolean } = {},
+): T[] {
+  return mods.filter(({ manifest }) =>
+    (!manifest.experimental || !!opts.experimental || !!opts.only?.includes(manifest.id)) &&
+    (!opts.only || isCore(manifest.id) || opts.only.includes(manifest.id)));
+}
+
 /** The version a build gets: package.json's, plus TG_VERSION_SUFFIX when set (CI sets
  * `pr-<n>-<commit>` for pull requests, so a PR build never shares a version with a release or
  * with another push of the same PR). */
@@ -170,7 +181,7 @@ export async function build(
 
   // runtime
   log("runtime");
-  compile("exe", device.files.tgd, [...expand(join(root, "device/runtime/tgd"), ["*.c"]), join(common, "tgc.c")]);
+  compile("exe", device.files.tgd, [...expand(join(root, "device/runtime/tgd"), ["*.c"]), join(common, "tgc.c")], { libs: ["dl"] });
   compile("lib", device.files.loader, [join(root, "device/runtime/loader/loader.c"), join(common, "tgc.c")], { libs: ["dl"] });
   compile("exe", device.files.usbd, [join(root, "device/runtime/usbd/usbd.c"), join(common, "tgc.c")]);
   const rcRel = device.files.boot_rc;
@@ -206,9 +217,7 @@ export async function build(
   };
 
   // core modules and mods
-  const mods = discoverMods(root).filter(({ manifest }) =>
-    (!manifest.experimental || opts.experimental || opts.only?.includes(manifest.id)) &&
-    (!opts.only || isCore(manifest.id) || opts.only.includes(manifest.id)));
+  const mods = modsForBuild(discoverMods(root), opts);
   const modFiles = new Map<string, string[]>();
   for (const { dir, manifest: m } of mods) {
     log(m.id);

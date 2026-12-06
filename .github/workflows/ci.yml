@@ -22,6 +22,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -30,6 +34,10 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Generated TypeScript matches the schema and generator
+        run: |
+          ./tg dev proto --ts-only
+          git diff --exit-code host/core/src/gen
       - name: Version suffix of a pull request build
         if: github.event_name == 'pull_request'
         env:
@@ -52,7 +60,7 @@ jobs:
         run: ./tg dev build --experimental
       - name: Build the release bundle
         run: ./tg dev build
-      - name: Committed generated code is current (the contract header; the protobuf code is checked by the tests)
+      - name: Committed generated contract header is current
         run: git diff --exit-code device/sdk/tg_contract.h
       - name: Check the web app (and its service worker, which has a tsconfig of its own)
         working-directory: host/web
@@ -70,6 +78,11 @@ jobs:
         run: ./node_modules/.bin/tsx --test host/web/test/site.test.ts
         env:
           TG_SITE_TEST: "1"
+      - name: Attest bundle provenance
+        if: github.ref == 'refs/heads/main'
+        uses: actions/attest@v4
+        with:
+          subject-path: out/tinkerglass-*.zip
       - uses: actions/upload-artifact@v7
         with:
           name: bundle

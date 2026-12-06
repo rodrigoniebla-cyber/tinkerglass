@@ -29,14 +29,14 @@ menu.
 |---|---|---|---|
 | 1 | `dji_glasses` crashes | nothing | restarted; 3 crashes in 120 s → stock menu |
 | 2 | the start never becomes healthy (35 s) | nothing | stock menu; the log names the suspected module |
-| 3 | 2 boots in a row that never ran stably: not healthy, a crash loop, a hang, power-cycling within 35 s, or anything that ends the boot within 2.5 min of a healthy start without an orderly shutdown (a kernel panic, a hard reset) | nothing | boot start pauses until re-armed |
+| 3 | 2 boots in a row that never ran stably: not healthy, a crash loop, a hang, power-cycling within 35 s, or anything that ends the boot within 2.5 min of a healthy start without an orderly shutdown (a kernel panic, a hard reset); a stop, reboot, power-off or update from a host never counts | nothing | boot start pauses until re-armed |
 | 4 | tap BACK repeatedly from power-on until about 25 s in (the stock menu shows from ~10 s, `tgd boot` looks for BACK at ~17–20 s; under enforcing it sees key events, not a held key, since the policy blocks `EVIOCGKEY` and the keys have no autorepeat) | the goggles | stock menu for this boot |
 | 5 | the app: Stop, start at power-on off, Uninstall; `tg boot never` (the kill switch: no start at all, also refused from the host, until `tg boot on` or `off`) | PC/phone + USB | stock menu |
 
 **Health** = 35 s after start, the `dji_glasses` that `tgd` started is still running and the loader
 reports that every expected module initialised. Frames pushed by the UI are logged but not
 required: with the screens off (presence sensor) the UI may not render. A boot session stays counted as a boot attempt until it has run 150 s after the health check (2.5 min, shorter than DJI's 3-minute idle timeout; time asleep counts)
-(`boot_stable_s`) or the unit shuts down in order (init's SIGTERM): a failure that shows only
+(`boot_stable_s`), the unit shuts down in order (init's SIGTERM) or a host stops, reboots, switches off or updates it: a failure that shows only
 minutes later still moves the ladder (a kernel panic once followed a UI kill by about two
 minutes, see Known gaps).
 
@@ -126,7 +126,9 @@ Hardware results are on fw 01.00.1600.
 | Boot start: `ctl.loadrc` of the runtime rc, its `on property:` action, `tgd boot` in `dji_services` | **validated on hardware** (kill-switch boot); a boot that takes over the UI is **not yet tested** |
 | `tg boot on\|off\|never` (the order of arm, disarm and the kill switch) | host-tested (`host/core/test/install.test.ts`, against the host `tgd`); **not yet validated** on hardware |
 | Labels persisting across a reboot, nothing starting by itself | **not yet tested** |
-| Bypass key at boot | **not yet tested** |
+| `tg reboot` / `tg shutdown` from a host session (hub, link and apps stop first; `sys.powerctl reboot`, or SysMode level 6 as the power button) | **validated on hardware** (2026-12-01): back on USB ~20 s after a reboot; switched off like the stock power-off (charger mode on USB), on again with a normal press. A kernel power-off (`sys.powerctl shutdown`) is not used: the power MCU then ignored the button until a 30 s press |
+| Reboot / power-off over the control link, the web app's only way (core.link's `power` writes the same `run/power.req` as `tgd power`) | host-tested (`device/core/link/test`); **not yet validated** on hardware |
+| Bypass key at boot | **validated on hardware** (BACK taps at power-on: stock menu for that boot; tested by hand, recorded 2026-12-01) |
 | ADB enable while the UI is stopped or crash-looping | **not yet tested** (expected to work: the handler runs in `dji_network`) |
 | core.display detour, GUI-hide lease, `EVIOCGRAB` block | **validated on hardware** |
 | Background suppression while a shown GUI lies over an app's picture (layer opacity only; visibility and key focus untouched) | **validated on hardware**: background gone, OSD shown during the stream, menu and BACK work afterwards; unit host-tested (`device/core/display/test/bgsupp.test.ts`) |

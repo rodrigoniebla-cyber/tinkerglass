@@ -274,6 +274,26 @@ register("stop", {
   },
 });
 
+register("reboot", {
+  summary: "reboot the goggles (the running session does it: init refuses that to the ADB shell)",
+  usage: "tg reboot",
+  run: async (a, out) => {
+    const r = await tgd(await connectDevice(serial(a)), "power reboot");
+    out(r.ok ? "the goggles are rebooting" : `failed: ${r.error}`, r);
+    return r.ok ? 0 : 1;
+  },
+});
+
+register("shutdown", {
+  summary: "switch the goggles off (the running session does it, as for a reboot; the power button turns them on)",
+  usage: "tg shutdown",
+  run: async (a, out) => {
+    const r = await tgd(await connectDevice(serial(a)), "power off");
+    out(r.ok ? "the goggles are switching off" : `failed: ${r.error}`, r);
+    return r.ok ? 0 : 1;
+  },
+});
+
 register("rollback", {
   summary: "swap back to the previous version (if one is kept); tg start runs it",
   usage: "tg rollback [--permissive]",
@@ -541,7 +561,10 @@ register("adb", {
     const { enableAdb } = await import("../../core/src/usb.ts");
     const usb = new usbMod.WebUSB({ allowAllDevices: true });
     const devs = await usb.getDevices();
-    const d = devs.find((x) => x.vendorId === device.usb.vid);
+    // DJI's VID is shared: the goggles and an air unit can be on the bus at the same
+    // time, and the air unit usually enumerates first. Prefer the goggles by name.
+    const dji = devs.filter((x) => x.vendorId === device.usb.vid);
+    const d = dji.find((x) => /goggle/i.test(x.productName ?? "")) ?? dji[0];
     if (!d) throw new Error(unopenedReason(usbMod));
     const r = await enableAdb(usb, {
       log: progress(a, out),

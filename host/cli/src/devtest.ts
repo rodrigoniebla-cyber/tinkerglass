@@ -23,8 +23,9 @@ export const nativeComplete = () => process.platform === "linux" && ok("cc", ["-
 /** A container runtime whose engine answers (Docker Desktop can hang when its engine is stuck). */
 export function containerRuntime(): string | null {
   for (const rt of ["docker", "podman"]) {
-    // an engine that answers prints its version; a broken one may exit 0 with an error on stderr
-    const r = spawnSync(rt, ["info", "--format", "{{.ServerVersion}}"], { encoding: "utf8", timeout: 10_000 });
+    // an engine that answers prints its version; a broken one may exit 0 with an error on stderr.
+    // `version --format {{.Server.Version}}` is the same for both (podman's `info` has no .ServerVersion)
+    const r = spawnSync(rt, ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8", timeout: 10_000 });
     if (r.status === 0 && /^\d/.test(r.stdout.trim())) return rt;
   }
   return null;

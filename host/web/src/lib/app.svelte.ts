@@ -15,7 +15,7 @@ import { sleep, type Device } from "#core/device.ts";
 import { tgd, isHealthy, suspect, type TgdStatus } from "#core/tgd.ts";
 import { enterUsbMode, install, maybeEnterUsbMode, readStatus, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { AdbGoggles, LinkGoggles, dataPath, type Goggles } from "#core/goggles.ts";
-import { CAPABILITY, ROLE, TOPIC, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
+import { Capability, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
 import { isCore } from "#core/manifest.ts";
 import { detectLegacy, type LegacyInstall } from "#core/legacy.ts";
 import { defaultSelection, updateFor, type Update } from "#core/plan.ts";
@@ -43,6 +43,10 @@ function storedNumber(key: string): number | null {
   try { const n = Number(localStorage.getItem(key)); return Number.isFinite(n) && n > 0 ? n : null; } catch { return null; }
 }
 
+/** The status is read again this often while connected, so a pulled cable, an adb server that
+ *  went away or a session that died shows up without the user having to click something. */
+const HEALTH_MS = 5000;
+
 class App {
   screen = $state<Screen>("start");
   /** the user disconnected this page (the start screen says what that did and didn't do) */
@@ -68,6 +72,10 @@ class App {
   /** set when WebUSB cannot claim the DUML interface (Connect shows the combined driver/udev help box) */
   claimError = $state<string | null>(null);
   busy = $state<string | null>(null);
+  /** the mod that was saved last: its card shows "Saved" in place of "Auto-saves" for a moment
+   *  (the pill keeps its width, so nothing moves) */
+  savedFor = $state<string | null>(null);
+  private savedTimer: ReturnType<typeof setTimeout> | undefined;
   /** progress of the operation that is running (install, try, update, restart, save) */
   progress = $state<Timeline | null>(null);
   /** what that operation is, for the progress view */
@@ -79,12 +87,34 @@ class App {
   permissive = $state(stored("tg.permissive", false));
   selinux = $state<SelinuxMode | null>(null);
   needClick = $state(false);
+  /** the page lost the goggles (unplugged, adb gone, two status reads in a row failed): what
+   *  `status` says is the last sighting, not what the goggles do now */
+  lost = $state(false);
   /** pending firmware question: the flow waits for the user's answer */
   fwQuestion = $state<{ fw: FirmwareInfo; when: "connect" | "install"; answer: (ok: boolean) => void } | null>(null);
   /** the user said yes to this untested firmware (asked once per connection) */
   fwAccepted = $state(false);
 
+  /** the status poll (see HEALTH_MS); runs while a connection is open */
+  private healthTimer: ReturnType<typeof setInterval> | undefined;
+  private healthFails = 0;
+  /** restore() is picking the goggles up: findLink waits, no two hellos on one interface */
+  private restoring = false;
+
+  constructor() {
+    // WebUSB says when the cable goes: an ADB-only connection (or one whose transport died
+    // silently) would otherwise look connected until the next click
+    if (typeof navigator === "undefined" || !navigator.usb) return;
+    navigator.usb.addEventListener("disconnect", (e) => this.usbGone(e.device));
+    navigator.usb.addEventListener("connect", () => { if (this.lost && !this.busy) void this.restore(); });
+  }
+
   log = (s: string) => { this.lines = [...this.lines.slice(-400), s]; };
+
+  /** What the browser did (USB, ADB, check steps) for the report. The report must stay free of
+   *  serial numbers, so the device label of the "connected" line is masked; the Logs tab shows
+   *  `lines` (the label included). */
+  get hostLog(): string[] { return this.lines.map((l) => l.replace(/^connected \(USB .*\)$/, "connected (goggles)")); }
 
   get healthy() { return isHealthy(this.status); }
   /** running for display: healthy, or the early report says so */
@@ -168,9 +198,13 @@ class App {
     try { await (outer ? fn() : holdBusyLock(fn)); } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (e instanceof UsbClaimError) this.claimError = e.reason ?? "";
-      else this.error = msg;
+      else this.error = msg;   // also a nested step (a setting saved while a final check runs)
       this.log(`error: ${msg}`);
-    } finally { this.busy = outer; }
+    } finally {
+      this.busy = outer;
+      // a link that could not be opened while an operation ran is tried again now
+      if (!outer && !this.g && this.usb) void this.findLink();
+    }
   }
 
   private setFw(fw: FirmwareInfo | null) {
@@ -190,19 +224,19 @@ class App {
   /** Hello on control 0, then the status and settings events. Throws when nothing answers
    *  (the mods are not running). */
   private async openLink(d: USBDevice) {
-    const link = await connectControl(d, 0, ROLE.WEB_APP, `tinkerglass web app ${SOURCE}`);
+    const link = await connectControl(d, 0, Role.WEB_APP, `tinkerglass web app ${SOURCE}`);
     this.usb = d;
     this.link = link;
     this.g = new LinkGoggles(link);
     link.onEvent((e) => this.onLinkEvent(link, e));
-    if (link.can(CAPABILITY.EVENTS)) await link.subscribe([TOPIC.STATUS, TOPIC.CONFIG]);
+    if (link.can(Capability.EVENTS)) await link.subscribe([Topic.STATUS, Topic.CONFIG]);
     this.log(`control link: tinkerglass ${link.welcome?.version ?? "?"} on control 0`);
   }
 
   private onLinkEvent(link: ControlLink, e: LinkEvent) {
     if (link !== this.link) return;
-    if (e.type === "status") void this.refresh().catch(() => {});
-    else if (e.type === "config") this.configTick++;
+    if (e.$case === "status") void this.refresh().catch(() => {});
+    else if (e.$case === "config") this.configTick++;
     else this.linkGone();
   }
 
@@ -217,21 +251,29 @@ class App {
   }
 
   private finding = false;
+  private linkTries = 0;
   private async findLink() {
     if (this.finding) return;
     this.finding = true;
     try {
       while (!this.link && this.usb && !this.disconnected) {
-        if (!this.busy && !this.dev) {
+        if (!this.busy && !this.dev && !this.restoring) {
           try {
             await this.openLink(this.usb);
             await this.refresh();
+            this.linkTries = 0;
             break;
-          } catch { /* not yet */ }
+          } catch (e) {
+            // once: the log must say why the app is left without a way to the goggles
+            if (this.linkTries++ === 0) this.log(`control link: ${e instanceof Error ? e.message : String(e)}; retrying while nothing else uses USB`);
+          }
         }
         await sleep(2000);
       }
-    } finally { this.finding = false; }
+    } finally {
+      this.finding = false;
+      if (!this.link) this.linkTries = 0;    // the next episode logs its first failure again
+    }
   }
 
   /** ADB for one operation. With the link in use, ADB is connected for it and released right
@@ -248,7 +290,11 @@ class App {
     } finally {
       // also when ADB was the only way in (the mods were stopped): in the tinkerglass mode the
       // link takes over once the mods answer
-      if (this.usb && !this.devMode && (own || !this.link) && await this.tinkerglassDevice()) await this.releaseAdb();
+      if (this.usb && !this.devMode && (own || !this.link)) {
+        if (await this.tinkerglassDevice()) await this.releaseAdb();
+        else if (!this.link && this.status?.usb?.active)
+          this.log("control link: the tinkerglass USB mode is active but no control interface is granted; staying on ADB");
+      }
     }
   }
 
@@ -262,7 +308,8 @@ class App {
     try {
       await this.openLink(this.usb);
       this.status = await this.g!.status();
-    } catch {
+    } catch (e) {
+      this.log(`control link: ${e instanceof Error ? e.message : String(e)}; retrying while the page is open`);
       if (this.status) this.status = { ...this.status, session: { running: false, info: null, health: null } };
       void this.findLink();
     }
@@ -272,6 +319,7 @@ class App {
    *  else a granted ADB device, else enable ADB over DUML first. */
   connect = () => this.guard("Connecting", async () => {
     this.disconnected = false;
+    this.lost = false;
     this.screen = "connecting";
     this.stage = "usb";
     this.needClick = false;
@@ -327,6 +375,7 @@ class App {
       return false;
     }
     connection.connected = true;
+    this.startHealth();
     this.status = await this.g!.status();
     if (!this.fw?.version && this.status?.build.current) this.setFw(firmwareInfo(firmwareFromBuild(this.status.build.current)));
     await this.loadBundle();
@@ -351,6 +400,7 @@ class App {
     this.stage = "reading";
     this.log(`connected (${dev.label})`);
     connection.connected = true;
+    this.startHealth();
     if (!this.fw?.version) {
       const build = (await dev.sh("getprop ro.dji.build.version")).out.trim();
       this.setFw(firmwareInfo(firmwareFromBuild(build)));
@@ -373,6 +423,114 @@ class App {
     }
     this.selinux = await selinuxMode(this.dev).catch(() => null);
   };
+
+  // ---- noticing a lost connection -----------------------------------------------------------
+
+  /** Start (or keep) the status poll: from the moment a connection is open. */
+  private startHealth() {
+    this.healthFails = 0;
+    if (this.healthTimer === undefined) this.healthTimer = setInterval(() => void this.healthTick(), HEALTH_MS);
+  }
+
+  /** The same status only once: every effect that watches `status` would otherwise run again
+   *  with every poll (the mod cards re-read their settings, the overview the storage). */
+  private putStatus(s: TgdStatus | null) {
+    if (this.status === s || (this.status && s && JSON.stringify(this.status) === JSON.stringify(s))) return;
+    this.status = s;
+  }
+
+  /** One read of the status, so a dead transport or a stopped session is noticed by itself.
+   *  Two misses in a row (a single one is a hiccup) mark the connection lost; the goggles
+   *  coming back on USB, or the Reconnect button, picks it up again. */
+  private async healthTick() {
+    if (this.busy || this.disconnected || this.lost || this.restoring || !this.usb) return;
+    // with neither a link nor ADB there is nothing to ask: findLink is re-opening the link
+    if (!this.link && !this.dev) return;
+    const ask = async () => {
+      if (this.link && this.g) this.putStatus(await this.g.status());
+      else if (this.dev) this.putStatus(await new AdbGoggles(this.dev).status());
+    };
+    try { await ask(); this.healthFails = 0; return; } catch { /* counted below */ }
+    if (++this.healthFails < 2) return;
+    // A link that stopped answering is a session that stopped (mods stopped, crashed or
+    // disabled elsewhere), or a dead transport. Drop it and let restore() try the link again,
+    // then ADB, which can read the status also when nothing runs: the overview then shows the
+    // stopped session instead of the last sighting. It says lost only if neither answers.
+    if (this.link) {
+      await this.link.close().catch(() => {});
+      this.link = null;
+      this.g = null;
+      this.healthFails = 0;
+      await this.restore();
+      if (!this.link && !this.dev) this.markLost();
+      return;
+    }
+    // an ADB transport often just needs a new connection (adbd restarted, the goggles
+    // re-enumerated): try that before calling it lost
+    if (this.dev) {
+      try { await this.dev.reconnect(); await ask(); this.healthFails = 0; return; } catch { /* lost */ }
+    }
+    this.markLost();
+  }
+
+  private markLost() {
+    this.lost = true;
+    this.healthFails = 0;
+    this.log("the goggles stopped answering; waiting for them to come back");
+  }
+
+  /** WebUSB's disconnect: the goggles were unplugged (or their port reset). Not while an
+   *  operation runs: a USB-mode switch and an install drop the transport by design. */
+  private usbGone(d: USBDevice) {
+    const same = !!this.usb && (d === this.usb || (d.vendorId === this.usb.vendorId && d.productId === this.usb.productId
+      && (!d.serialNumber || !this.usb.serialNumber || d.serialNumber === this.usb.serialNumber)));
+    if (this.busy || !same) return;
+    this.lost = true;
+    this.healthFails = 0;
+    this.log("the goggles were unplugged");
+  }
+
+  /** The goggles are on the bus again (or the user asked): the link first, else ADB, which can
+   *  read the status also when the mods are stopped. Never throws: a still failing attempt is
+   *  just logged and the next USB connect event or click tries again. */
+  private async restore(): Promise<void> {
+    if (this.disconnected || this.restoring) return;
+    this.restoring = true;
+    try {
+      const d = await this.tinkerglassDevice();
+      if (d) {
+        this.usb = d;
+        try {
+          await this.openLink(d);
+          connection.connected = true;
+          this.status = await this.g!.status();
+          this.lost = false;
+          this.healthFails = 0;
+          this.log("the control link is back");
+          return;
+        } catch { /* the mods are not running: ADB reads the status */
+          await this.link?.close().catch(() => {});
+          this.link = null;
+          this.g = null;
+        }
+      }
+      if (!(await grantedAdbDevice().catch(() => undefined))) return;
+      this.adopt(await WebAdbDevice.connect(false));
+      connection.connected = true;
+      this.status = await new AdbGoggles(this.dev!).status();
+      this.lost = false;
+      this.healthFails = 0;
+      this.log("reconnected over ADB");
+      void this.findLink();
+    } catch (e) {
+      this.log(`reconnect: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      this.restoring = false;
+    }
+  }
+
+  /** The Reconnect button after a lost connection. */
+  reconnect = () => this.guard("Reconnecting", () => this.restore());
 
   /** Bytes an install of `mods` uploads (for the time estimate before the upload starts). */
   private uploadBytes(bundle: Bundle, mods: string[]): number {
@@ -486,12 +644,20 @@ class App {
     if (!r.reload || !this.status?.session.running) return;
     await this.watched("save", "Applying the settings",
       () => this.link ? this.reloaded(before) : reloadSession(this.dev!, this.session()));
-  });
+  }).then(() => { if (!this.error) this.flashSaved(mod); });
 
   /** A mod's data file (the background picture): the mod sees it at once, no restart. */
   setData = (mod: string, file: string, data: Uint8Array) => this.guard("Uploading", async () => {
     await this.g!.writeFile(dataPath(mod, file), data);
-  });
+  }).then(() => { if (!this.error) this.flashSaved(mod); });
+
+  /** Say "Saved" in the mod card's pill for a moment. The card swaps the text in place, so no
+   *  layout changes; there is no "saving…" line that appears and moves the page. */
+  private flashSaved(mod: string) {
+    this.savedFor = mod;
+    clearTimeout(this.savedTimer);
+    this.savedTimer = setTimeout(() => { this.savedFor = null; }, 500);
+  }
 
   removeData = (mod: string, file: string) => this.guard("Deleting", async () => {
     await this.g!.removeFile(dataPath(mod, file));
@@ -560,6 +726,19 @@ class App {
     });
   });
 
+  /** The running session does it, asked over the link. The page loses USB and picks the
+   *  goggles up again once they are back. */
+  reboot = () => this.guard("Rebooting", async () => {
+    await this.link!.power(false);
+    this.log("the goggles are rebooting");
+  });
+
+  /** They stay off until the power button. */
+  powerOff = () => this.guard("Switching off", async () => {
+    await this.link!.power(true);
+    this.log("the goggles are switching off");
+  });
+
   /** Start the mods (they are stopped: no link). */
   start = () => this.guard("Starting", () => this.watched("restart", "Starting the mods",
     () => this.withAdb(async (dev) => {
@@ -599,6 +778,10 @@ class App {
    *  afterwards. A PC Display stream from this page ends with the connection. */
   disconnect = async () => {
     this.disconnected = true;
+    clearInterval(this.healthTimer);
+    this.healthTimer = undefined;
+    this.healthFails = 0;
+    this.lost = false;
     const link = this.link;
     this.link = null;
     this.g = null;

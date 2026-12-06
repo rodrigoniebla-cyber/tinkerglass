@@ -513,7 +513,20 @@ describe("boot", () => {
       tgd(r, "stop");
       await exited(c);
     }
-    assert.equal(read(r, "data/vendor/tinkerglass/state/attempts").trim(), "1", "a stop before stable keeps it counted");
+    assert.equal(read(r, "data/vendor/tinkerglass/state/attempts").trim(), "0", "a host's stop is not a failed start");
+    assert.match(read(r, "data/vendor/tinkerglass/state/last_boot"), /stopped from a host/);
+  });
+
+  test("a host's stop before the boot is healthy resolves the attempt too", async () => {
+    const r = makeRoot();
+    installArmed(r);
+    r.env.TG_TEST_HEALTH_MS = "60000";
+    const c = session(r, "boot");
+    await until(() => read(r, "ui.log").includes("start"));
+    assert.equal(read(r, "data/vendor/tinkerglass/state/attempts").trim(), "1");
+    tgd(r, "stop");
+    await exited(c);
+    assert.equal(read(r, "data/vendor/tinkerglass/state/attempts").trim(), "0");
   });
 
   test("an orderly shutdown (SIGTERM) after a healthy start resolves the attempt", async () => {
@@ -645,6 +658,51 @@ describe("start", () => {
       assert.equal(read(r, "data/vendor/tinkerglass/state/attempts").trim(), before, "not counted as an attempt");
       assert.equal((tgd(r, "status") as unknown as { session: { running: boolean } }).session.running, false);
     }
+  });
+
+  test("the battery comes from the MCU's report in dji_sys' log, the last line wins", () => {
+    const r = makeRoot();
+    const res = tgd(r, "status");
+    assert.equal(res.battery, null, "no log, no battery");
+    mkdirSync(join(r.dir, "blackbox/system"), { recursive: true });
+    const line = (soc: number, charging: number, temp: number) =>
+      `I DUSS7F  : 1,10,real_soc:${soc},bat_on_charge:${charging},full_capacity:2,current:0,temperature:${temp},len:43\n`;
+    // a tail long enough to need the seek, and an older report before the newest one
+    writeFileSync(join(r.dir, "blackbox/system/system.log"), "x".repeat(70000) + line(61, 0, 240) + line(97, 1, 251));
+    const b = tgd(r, "status").battery as { soc: number; charging: boolean; temp_c10: number };
+    assert.deepEqual(b, { soc: 97, charging: true, temp_c10: 251 });
+  });
+
+  for (const [what, line] of [["reboot", /rebooting the goggles/], ["off", /powering the goggles off/]] as const) {
+    test(`power ${what} asks the running session, which stops its part and asks`, async () => {
+      const r = makeRoot();
+      tgd(r, "commit", stage(r));
+      const no = tgd(r, "power", what);
+      assert.equal(no.ok, false);
+      assert.match(String(no.error), /no session runs/);
+      const c = session(r, "start");
+      await until(() => read(r, "ui.log").includes("start"));
+      assert.equal(tgd(r, "power", what).ok, true);
+      assert.equal(await exited(c), 0);
+      assert.match(read(r, "data/vendor/tinkerglass/log/tinkerglass.log"), line);
+      assert.doesNotMatch(ctl(r), /ctl\.start dji_glasses\s*$/, "the UI stays for the shutdown");
+      assert.ok(!existsSync(join(r.dir, "data/vendor/tinkerglass/run/power.req")), "the request is consumed");
+    });
+  }
+
+  test("an invalid power request is ignored", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    const c = session(r, "start");
+    await until(() => read(r, "ui.log").includes("start"));
+    const req = join(r.dir, "data/vendor/tinkerglass/run/power.req");
+    writeFileSync(req, "off-anyway\n");
+    await until(() => read(r, "data/vendor/tinkerglass/log/tinkerglass.log").includes("ignoring invalid power request"));
+    assert.equal((tgd(r, "status") as unknown as { session: { running: boolean } }).session.running, true);
+    assert.ok(!existsSync(req), "the invalid request is removed");
+    assert.doesNotMatch(read(r, "data/vendor/tinkerglass/log/tinkerglass.log"), /powering the goggles off|rebooting the goggles/);
+    assert.equal(tgd(r, "stop").ok, true);
+    await exited(c);
   });
 
   test("a stop request written before the session took its lock is stale", async () => {

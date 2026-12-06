@@ -5,7 +5,7 @@
 import { device as contract, devPath } from "./contract.ts";
 import { shq, type Device } from "./device.ts";
 import { getConfig, setConfig } from "./install.ts";
-import { CAPABILITY, FILE_CHUNK, type ControlLink } from "./link.ts";
+import { Capability, FILE_CHUNK, settings, type ControlLink } from "./link.ts";
 import { parseSystemInfo, readSystemInfo, type SystemInfo } from "./sysinfo.ts";
 import { log as tgdLog, status as tgdStatus, type TgdStatus } from "./tgd.ts";
 
@@ -60,13 +60,13 @@ export class LinkGoggles implements Goggles {
   }
 
   async getConfig(mod: string) {
-    return (await this.link.getConfig(mod))[mod] ?? {};
+    return settings((await this.link.getConfig(mod)).mods.find((m) => m.mod === mod)?.values ?? []);
   }
 
   async setConfig(mod: string, values: Record<string, string>): Promise<SetResult> {
     // apply: a setting that is not live reloads the UI right away, on the goggles' side
     const r = await this.link.setConfig(mod, values, true);
-    return { config: { ...(await this.getConfig(mod)), ...r.values }, reload: r.reloadNeeded };
+    return { config: { ...(await this.getConfig(mod)), ...settings(r.values) }, reload: r.reloadNeeded };
   }
 
   readFile(path: string) { return this.link.readWhole(path); }
@@ -101,7 +101,7 @@ export class LinkGoggles implements Goggles {
 
   async systemInfo(): Promise<SystemInfo> {
     const mem = await this.link.readWhole("/proc/meminfo", 64 * 1024);
-    const df = this.link.can(CAPABILITY.FILES) ? await this.link.diskUsage() : "";
+    const df = this.link.can(Capability.FILES) ? await this.link.diskUsage() : "";
     return parseSystemInfo(`${mem ? new TextDecoder().decode(mem) : ""}@@df\n${df}`);
   }
 }

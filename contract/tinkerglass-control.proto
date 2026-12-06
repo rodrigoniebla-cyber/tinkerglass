@@ -91,6 +91,7 @@ message Request {
     Reload reload = 9;
     GetSchema get_schema = 10;
     Install install = 11;
+    Power power = 32;
   }
   reserved 12 to 31;
 }
@@ -243,6 +244,21 @@ message Field {
 
 // Reload the goggles' UI with the mods (what a changed setting that is not live needs).
 message Reload {}
+
+// ---- power ------------------------------------------------------------------------------------
+// Reboot the goggles, or switch them off as the power button does. The session does it (the same
+// request as `tgd power`): it stops the apps, the hub and this link first, so the answer comes
+// before the link closes.
+
+enum PowerAction {
+  POWER_ACTION_UNSPECIFIED = 0;
+  POWER_ACTION_REBOOT = 1;
+  POWER_ACTION_OFF = 2;             // they stay off until the power button
+}
+
+message Power {
+  PowerAction action = 1;
+}
 
 // ---- files ------------------------------------------------------------------------------------
 // Any file the link can read (it runs in the session's domain, dji_services). Writes go anywhere

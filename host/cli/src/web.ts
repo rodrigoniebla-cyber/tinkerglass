@@ -68,7 +68,7 @@ function serveStatic(dir: string, port: number): Promise<number> {
 
 register("web", {
   summary: "start the web app with this tree's mods (--build: static site; --pr=<n>: a pull request's CI site, local)",
-  usage: "tg web [--bundle=zip] [--build] [--base=/path] [--pr=<n> [--repo=owner/name]]",
+  usage: "tg web [--bundle=zip] [--build] [--base=/path] [--experimental] [--pr=<n> [--repo=owner/name]]",
   run: async (a, out) => {
     const pr = typeof a.flags.get("pr") === "string" ? String(a.flags.get("pr")) : "";
     if (pr) {
@@ -85,7 +85,8 @@ register("web", {
     if (!zip) {
       if (findNdk()) {
         out("building the mods…");
-        zip = join(ROOT, (await build(ROOT, { log: a.json ? undefined : (s) => out(`  ${s}`) })).zip);
+        const experimental = a.flags.has("experimental");
+        zip = join(ROOT, (await build(ROOT, { experimental, log: a.json ? undefined : (s) => out(`  ${s}`) })).zip);
       } else {
         const sha = execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"]).toString().trim();
         out(`no Android NDK: using the CI bundle of ${sha.slice(0, 8)}…`);

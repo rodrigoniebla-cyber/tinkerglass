@@ -34,6 +34,9 @@ export interface TgdStatus {
    * enabled = the setting, applied at boot start; active = the goggles are in it now.
    * Absent from older tgd versions. */
   usb?: { enabled: boolean; active: boolean };
+  /** the goggles' own battery, from the pack's MCU report (the log line dji_sys keeps);
+   * null while no report was read, absent from older tgd versions. `temp_c10`: tenths of °C */
+  battery?: { soc: number; charging: boolean; temp_c10: number } | null;
 }
 
 export type TgdResult = { ok: true; [k: string]: unknown } | { ok: false; error: string };

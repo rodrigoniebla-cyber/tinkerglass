@@ -43,10 +43,6 @@
           {:else if bs === "on"}On: {note.what.replace(/^The mods/, "the mods")}
           {:else if bs === "paused"}Turned itself off. It stays off until you turn it on again.
           {:else}Off: after a power-off the goggles start as usual, without mods, until you start them here.{/if}
-          {#if app.busy && bs !== "unavailable"}<br />
-            {#if app.finalCheck}{bs === "on" ? "You can turn it off now." : "It can be turned on when the check of the new version is done."}
-            {:else}The switch is locked until “{app.busy}” is done.{/if}
-          {/if}
         </span>
       </div>
     </div>

@@ -27,9 +27,13 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifndef TG_HOST
+#include <dlfcn.h>
+#include <sys/system_properties.h>
+#endif
 
 #include "tgd.h"
 #include "boot.h"
@@ -75,26 +79,63 @@ void tgd_build_id(char *out, int n) {
     }
 }
 
-int tgd_session_running(void) {
-    char p[TGC_PATH_MAX];
-    PJ(p, TG_PATH_RUN, "session.lock");
-    int fd = open(p, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    int running = flock(fd, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK;
-    close(fd);
-    return running;
-}
-
 int tgd_session_stop(int timeout_ms) {
-    if (!tgd_session_running()) return 0;
+    if (!tgc_session_running()) return 0;
     char p[TGC_PATH_MAX];
     PJ(p, TG_PATH_RUN, TG_FILE_STOP_REQ);
     tgc_write_str(p, "stop\n");
     for (int t = 0; t < timeout_ms; t += 100) {
-        if (!tgd_session_running()) return 0;
+        if (!tgc_session_running()) return 0;
         tgc_sleep_ms(100);
     }
     return -1;
+}
+
+/* ---- battery -------------------------------------------------------------- */
+
+/* The goggles' own battery is the pack's MCU report: dji_sys logs it about every two seconds
+ * ("DUSS7F  : 1,10,real_soc:97,bat_on_charge:1,...,temperature:250,..."). Nothing else exposes
+ * it: there is no /sys/class/power_supply and no battery service. The log's tail is enough,
+ * and both the session and the ADB shell may read it. 1 = found. */
+#define BATTERY_TAIL 65536
+
+static int battery_read(int *soc, int *charging, int *temp_c10) {
+    char path[TGC_PATH_MAX];
+    P(path, TG_PATH_BLACKBOX_LOG);          /* tgc_path: the host tests' root */
+    FILE *f = fopen(path, "re");
+    if (!f) return 0;
+    char *buf = NULL;
+    int found = 0;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        long n = ftell(f), take = n > BATTERY_TAIL ? BATTERY_TAIL : n;
+        buf = take > 0 ? malloc((size_t)take + 1) : NULL;
+        if (buf && fseek(f, n - take, SEEK_SET) == 0) {
+            size_t got = fread(buf, 1, (size_t)take, f);
+            buf[got] = 0;
+            char *last = NULL;
+            for (char *q = strstr(buf, "real_soc:"); q; q = strstr(q + 1, "real_soc:")) last = q;
+            if (last) {
+                int v = 0, ch = 0, t = 0;
+                if (sscanf(last, "real_soc:%d", &v) == 1) {
+                    *soc = v;
+                    char *c = strstr(last, "bat_on_charge:");
+                    *charging = c && sscanf(c, "bat_on_charge:%d", &ch) == 1 && ch != 0;
+                    char *tt = strstr(last, "temperature:");
+                    *temp_c10 = tt && sscanf(tt, "temperature:%d", &t) == 1 ? t : 0;
+                    found = 1;
+                }
+            }
+        }
+    }
+    free(buf);
+    fclose(f);
+    return found;
+}
+
+static void print_battery(void) {
+    int soc = 0, charging = 0, t = 0;
+    if (!battery_read(&soc, &charging, &t)) { fputs(",\"battery\":null", stdout); return; }
+    printf(",\"battery\":{\"soc\":%d,\"charging\":%s,\"temp_c10\":%d}", soc, charging ? "true" : "false", t);
 }
 
 /* ---- status --------------------------------------------------------------- */
@@ -195,8 +236,9 @@ static int cmd_status(void) {
     kv_str("last_boot", buf[0] ? buf : NULL, &first);
     read_trim(TG_PATH_STATE, TG_FILE_LAST_CRASH, buf, sizeof buf);
     kv_str("last_crash", buf[0] ? buf : NULL, &first);
+    print_battery();
 
-    int running = tgd_session_running();
+    int running = tgc_session_running();
     printf(",\"session\":{\"running\":%s", running ? "true" : "false");
     read_trim(TG_PATH_RUN, TG_FILE_SESSION, buf, sizeof buf);
     printf(",\"info\":");
@@ -361,10 +403,57 @@ static int cmd_stop(void) {
     return ok();
 }
 
+/* ---- power: the session reboots or powers off, a shell may not ----------------------------- */
+
+/* Both only ask, 0 when taken; init's shutdown does the rest. init refuses sys.powerctl to the ADB
+ * shell's domain, not to the session's. */
+int tgd_power_reboot(void) {
+    tgc_log('I', "tgd", "rebooting the goggles");
+#ifdef TG_HOST
+    return 0;
+#else
+    int rc = __system_property_set("sys.powerctl", "reboot");
+    if (rc) tgc_log('E', "tgd", "reboot: sys.powerctl refused: %d", rc);
+    return rc;
+#endif
+}
+
+/* The power button's path: SysMode level 6 tells the power MCU to keep the unit off, then reboots.
+ * Never a kernel power-off: the MCU is not told and ignores the button until a 30 s press
+ * (measured 2026-12-01). */
+int tgd_power_off(void) {
+    tgc_log('I', "tgd", "powering the goggles off");
+#ifdef TG_HOST
+    return 0;
+#else
+    void *lib = dlopen("libsysmode_util.so", RTLD_NOW);
+    if (!lib) { tgc_log('E', "tgd", "power off: %s", dlerror()); return -1; }
+    int (*create)(void **, unsigned) = (int (*)(void **, unsigned))dlsym(lib, "sysmode_create_lpc_client_handle");
+    int (*set_level)(void *, unsigned, int) = (int (*)(void *, unsigned, int))dlsym(lib, "sysmode_set_system_power_level");
+    void *h = NULL;
+    int rc = create && set_level ? create(&h, 0xff) : -1;   /* 0xff: the id DJI's sysmode_client uses */
+    if (!rc) rc = set_level(h, 6, 30000);
+    if (rc) tgc_log('E', "tgd", "power off: SysMode refused: %d", rc);
+    return rc;
+#endif
+}
+
+/* tgd power reboot|off: ask the running session (the request file it watches, like stop.req). */
+static int cmd_power(const char *what) {
+    if (!what || (strcmp(what, "reboot") && strcmp(what, "off"))) return tgd_fail("usage: tgd power reboot|off");
+    int off = !strcmp(what, "off");
+    if (tgc_power_request(off) == 0) return ok();
+    if (errno == ESRCH)
+        return tgd_fail("no session runs: the session %s the goggles (init refuses sys.powerctl to this "
+                        "shell), so the mods have to be running",
+                        off ? "switches off" : "reboots");
+    return tgd_fail("cannot ask the session: %s", strerror(errno));
+}
+
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
           "           finalize|rollback|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
-          "           config get|set <mod> [key=value ...]|journal <text>|version\n",
+          "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
           stderr);
 }
 
@@ -397,6 +486,7 @@ int main(int argc, char **argv) {
     if (!strcmp(c, "disarm")) return cmd_arm(0);
     if (!strcmp(c, "safe") && argc >= 3) return cmd_safe(!strcmp(argv[2], "on"));
     if (!strcmp(c, "usb")) return cmd_usb(argc >= 3 ? argv[2] : NULL);
+    if (!strcmp(c, "power")) return cmd_power(argc >= 3 ? argv[2] : NULL);
     if (!strcmp(c, "config")) return cmd_config(argc, argv);
     if (!strcmp(c, "journal") && argc >= 3) {
         char msg[400] = "";

@@ -11,7 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostLink } from "../../../runtime/tgd/test/hostbuild.ts";
-import { CODE, ControlLink, FILE_CHUNK, FRAME_HEADER, LinkError, ROLE, TOPIC, frame, type LinkEvent, type Pipe } from "../../../../host/core/src/link.ts";
+import { ClientMessage, Code, ControlLink, FILE_CHUNK, FRAME_HEADER, LinkError, PowerAction, Role, ServerMessage, Topic, frame, settings, type LinkEvent, type Pipe } from "../../../../host/core/src/link.ts";
 import { LinkGoggles } from "../../../../host/core/src/goggles.ts";
 
 const { after, before, describe, test } = linuxC;
@@ -155,7 +155,7 @@ describe("core.link", { timeout: 60_000 }, () => {
     startLink(r);
     for (const n of [0, 1] as const) {
       const l = await connect(r, n);
-      const w = await l.hello(ROLE.PC_APP, "test 1.0", 4000);
+      const w = await l.hello(Role.PC_APP, "test 1.0", 4000);
       assert.deepEqual(w, { protocol: 1, version: "test", interface: n, capabilities: [1, 2, 3, 4, 5, 6, 7, 8] });
       await l.close();
     }
@@ -166,7 +166,7 @@ describe("core.link", { timeout: 60_000 }, () => {
     const r = makeRoot();
     startLink(r);
     const l = await connect(r);
-    await l.hello(ROLE.CLI, "test", 4000);
+    await l.hello(Role.CLI, "test", 4000);
     const app = spawn(join(r.version, "mods/demo/bin/app"), ["30"], { stdio: "ignore" });
     procs.push(app);
     writeFileSync(join(r.run, "demo/ready"), `${app.pid}\n`);
@@ -188,10 +188,10 @@ describe("core.link", { timeout: 60_000 }, () => {
     const lines = playMenu(r, { readyMs: 300 });
     try {
       const l = await connect(r);
-      await l.hello(ROLE.PC_APP, "test", 4000);
+      await l.hello(Role.PC_APP, "test", 4000);
       const t0 = performance.now();            // monotonic: the wall clock may be adjusted meanwhile
       const res = await l.launch({ entry: "demo", args: ["-1", "-x"], replace: true, readyTimeoutMs: 5000 });
-      assert.equal(res.code, CODE.OK);
+      assert.equal(res.code, Code.OK);
       assert.equal(res.ready, true);
       assert.ok(performance.now() - t0 >= 250, "answered after ready, not at the start");
       assert.deepEqual(lines, ["demo.app -1 -x"], "the mod id resolves to its entry; args after it");
@@ -199,11 +199,11 @@ describe("core.link", { timeout: 60_000 }, () => {
 
       // running: without replace the answer says so; with replace it starts again (the app takes over)
       const again = await l.launch({ entry: "demo.app", readyTimeoutMs: 1000 });
-      assert.equal(again.code, CODE.ALREADY_RUNNING);
+      assert.equal(again.code, Code.ALREADY_RUNNING);
       assert.equal(again.pid, res.pid);
       assert.equal(again.ready, true);
       const replaced = await l.launch({ entry: "demo.app", replace: true, readyTimeoutMs: 5000 });
-      assert.equal(replaced.code, CODE.OK);
+      assert.equal(replaced.code, Code.OK);
       assert.notEqual(replaced.pid, res.pid, "a new process, not the old one's ready marker");
       await l.close();
     } finally { cleanup(r); }
@@ -213,22 +213,22 @@ describe("core.link", { timeout: 60_000 }, () => {
     const r = makeRoot();
     startLink(r);
     const l = await connect(r);
-    await l.hello(ROLE.PC_APP, "test", 4000);
+    await l.hello(Role.PC_APP, "test", 4000);
     const code = async (p: Promise<unknown>) => { try { await p; return -1; } catch (e) { return (e as LinkError).code; } };
-    assert.equal(await code(l.launch({ entry: "nope" })), CODE.NOT_INSTALLED);
-    assert.equal(await code(l.launch({ entry: "demo", args: ["a b"] })), CODE.INVALID);
-    assert.equal(await code(l.launch({ entry: "" })), CODE.INVALID);
-    assert.equal(await code(l.launch({ entry: "demo", readyTimeoutMs: 1000 })), CODE.NO_UI, "nobody takes the request");
+    assert.equal(await code(l.launch({ entry: "nope" })), Code.NOT_INSTALLED);
+    assert.equal(await code(l.launch({ entry: "demo", args: ["a b"] })), Code.INVALID);
+    assert.equal(await code(l.launch({ entry: "" })), Code.INVALID);
+    assert.equal(await code(l.launch({ entry: "demo", readyTimeoutMs: 1000 })), Code.NO_UI, "nobody takes the request");
     assert.ok(!existsSync(join(r.run, "menu/launch.req")), "an untaken request is removed");
     playMenu(r);                                   // demo never writes ready
     try {
-      assert.equal(await code(l.launch({ entry: "quick", readyTimeoutMs: 2000 })), CODE.FAILED);
-      assert.equal(await code(l.launch({ entry: "demo", replace: true, readyTimeoutMs: 400 })), CODE.TIMEOUT);
+      assert.equal(await code(l.launch({ entry: "quick", readyTimeoutMs: 2000 })), Code.FAILED);
+      assert.equal(await code(l.launch({ entry: "demo", replace: true, readyTimeoutMs: 400 })), Code.TIMEOUT);
       const started = await l.launch({ entry: "quick" });   // no wait: answered once it started
-      assert.equal(started.code, CODE.OK);
+      assert.equal(started.code, Code.OK);
     } catch (e) {
       // `true` may be gone before the link sees it: then it is FAILED, which is right too
-      assert.equal((e as LinkError).code, CODE.FAILED);
+      assert.equal((e as LinkError).code, Code.FAILED);
     } finally { cleanup(r); }
     await l.close();
   });
@@ -250,7 +250,7 @@ describe("core.link", { timeout: 60_000 }, () => {
     // the next client gets a fresh start
     await sleep(700);
     const l2 = await connect(r);
-    assert.equal((await l2.hello(ROLE.WEB_APP, "again", 4000)).interface, 1);
+    assert.equal((await l2.hello(Role.WEB_APP, "again", 4000)).interface, 1);
     await l2.close();
   });
 
@@ -260,22 +260,23 @@ describe("core.link", { timeout: 60_000 }, () => {
     const conf = join(r.dir, "data/vendor/tinkerglass/config/demo.conf");
     writeFileSync(conf, "colour=amber\nlegacy=1\n");
     const l = await connect(r);
-    await l.hello(ROLE.WEB_APP, "test", 4000);
-    assert.deepEqual(await l.getConfig("demo"), { demo: { colour: "amber", volume: "100", fast: "0", name: "goggles" } });
-    assert.deepEqual(Object.keys(await l.getConfig()), ["demo", "quick"], "every mod with settings");
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const config = async (mod?: string) => Object.fromEntries((await l.getConfig(mod)).mods.map((m) => [m.mod, settings(m.values)]));
+    assert.deepEqual(await config("demo"), { demo: { colour: "amber", volume: "100", fast: "0", name: "goggles" } });
+    assert.deepEqual(Object.keys(await config()), ["demo", "quick"], "every mod with settings");
     // live keys: no reload; a bad choice and an out-of-range number are corrected
     let set = await l.setConfig("demo", { colour: "purple", volume: "500" }, true);
-    assert.deepEqual(set, { values: { colour: "teal", volume: "200" }, reloadNeeded: false, reloading: false });
+    assert.deepEqual({ ...set, values: settings(set.values) }, { values: { colour: "teal", volume: "200" }, reloadNeeded: false, reloading: false });
     assert.equal(readFileSync(conf, "utf8"), "colour=teal\nlegacy=1\nvolume=200\n", "merged, the unknown line kept");
     // a key that is not live: a reload, requested with apply
     set = await l.setConfig("demo", { fast: "true" }, true);
-    assert.deepEqual(set, { values: { fast: "1" }, reloadNeeded: true, reloading: true });
+    assert.deepEqual({ ...set, values: settings(set.values) }, { values: { fast: "1" }, reloadNeeded: true, reloading: true });
     assert.ok(existsSync(join(r.run, "reload.req")), "tgd's reload request");
     unlinkSync(join(r.run, "reload.req"));
     set = await l.setConfig("demo", { fast: "1" }, true);
     assert.equal(set.reloadNeeded, false, "the same value again changes nothing");
-    await assert.rejects(l.setConfig("demo", { nope: "1" }, false), (e: LinkError) => e.code === CODE.NOT_FOUND && /no setting "nope"/.test(e.message));
-    await assert.rejects(l.getConfig("ghost"), (e: LinkError) => e.code === CODE.NOT_FOUND);
+    await assert.rejects(l.setConfig("demo", { nope: "1" }, false), (e: LinkError) => e.code === Code.NOT_FOUND && /no setting "nope"/.test(e.message));
+    await assert.rejects(l.getConfig("ghost"), (e: LinkError) => e.code === Code.NOT_FOUND);
     await l.reload();
     assert.ok(existsSync(join(r.run, "reload.req")));
     const schema = await l.getSchema("demo");
@@ -284,7 +285,32 @@ describe("core.link", { timeout: 60_000 }, () => {
       [["colour", "enum", "teal", true], ["volume", "int", "100", true], ["fast", "bool", "0", false], ["name", "string", "goggles", false]]);
     assert.deepEqual(schema.fields[0].options, ["teal", "amber", "ink"]);
     assert.deepEqual([schema.fields[1].min, schema.fields[1].max, schema.fields[1].step, schema.fields[1].unit], [10, 200, 10, "%"]);
-    await assert.rejects(l.getSchema("ghost"), (e: LinkError) => e.code === CODE.NOT_FOUND);
+    await assert.rejects(l.getSchema("ghost"), (e: LinkError) => e.code === Code.NOT_FOUND);
+    await l.close();
+  });
+
+  test("power: tgd's power request for the session; an action and a session are needed", async () => {
+    const r = makeRoot();
+    startLink(r);
+    const l = await connect(r);
+    const req = join(r.run, "power.req");
+    l.fifo.raw(frame(ClientMessage.encode({ body: { $case: "request", value: { id: 9, body: { $case: "power", value: { action: PowerAction.UNSPECIFIED } } } } }).finish()));
+    const bad = ServerMessage.decode((await l.fifo.recv()).subarray(FRAME_HEADER)).body;
+    assert.ok(bad?.$case === "response" && bad.value.id === 9 && bad.value.code === Code.INVALID, "no action");
+    assert.ok(!existsSync(req));
+    await l.hello(Role.WEB_APP, "test", 4000);
+    await assert.rejects(l.power(false), (e: LinkError) => e.code === Code.NO_UI && /no session runs/.test(e.message));
+    assert.ok(!existsSync(req), "nobody would take it");
+    // the session's lock, held as tgd start holds it
+    const lock = join(r.run, "session.lock");
+    const holder = spawn("flock", ["-x", lock, "sleep", "30"], { stdio: "ignore" });
+    procs.push(holder);
+    const held = () => { try { execFileSync("flock", ["-xn", lock, "true"]); return false; } catch { return true; } };
+    await until(held, 2000, "the session lock");
+    await l.power(false);
+    assert.equal(readFileSync(req, "utf8"), "reboot\n");
+    await l.power(true);
+    assert.equal(readFileSync(req, "utf8"), "off\n", "as `tgd power off` writes it");
     await l.close();
   });
 
@@ -292,7 +318,7 @@ describe("core.link", { timeout: 60_000 }, () => {
     const r = makeRoot();
     startLink(r);
     const l = await connect(r);
-    await l.hello(ROLE.WEB_APP, "test", 4000);
+    await l.hello(Role.WEB_APP, "test", 4000);
     const big = Uint8Array.from({ length: FILE_CHUNK * 2 + 100 }, (_, i) => i % 251);
     const path = "/data/vendor/tinkerglass/data/demo/pic.jpg";
     await l.writeFile(path, big);
@@ -307,10 +333,13 @@ describe("core.link", { timeout: 60_000 }, () => {
     assert.equal(readFileSync(join(r.dir, "data/vendor/tinkerglass/data/demo/empty")).length, 0);
     await l.removeFile(path);
     assert.ok(!existsSync(real));
-    await assert.rejects(l.writeFile("/vendor/tinkerglass/x", new Uint8Array([1])), (e: LinkError) => e.code === CODE.DENIED);
-    await assert.rejects(l.writeFile("/system/etc/x", new Uint8Array([1])), (e: LinkError) => e.code === CODE.DENIED);
-    await assert.rejects(l.readFile("relative/path"), (e: LinkError) => e.code === CODE.INVALID);
-    await assert.rejects(l.writeFile("/data/../vendor/x", new Uint8Array([1])), (e: LinkError) => e.code === CODE.INVALID);
+    await assert.rejects(l.writeFile("/vendor/tinkerglass/x", new Uint8Array([1])), (e: LinkError) => e.code === Code.DENIED);
+    await assert.rejects(l.writeFile("/system/etc/x", new Uint8Array([1])), (e: LinkError) => e.code === Code.DENIED);
+    await assert.rejects(l.readFile("relative/path"), (e: LinkError) => e.code === Code.INVALID);
+    await assert.rejects(l.writeFile("/data/../vendor/x", new Uint8Array([1])), (e: LinkError) => e.code === Code.INVALID);
+    for (const sneaky of ["//system/etc/x", "/data//x", "//vendor/tinkerglass/x", "/data/x/"])
+      await assert.rejects(l.writeFile(sneaky, new Uint8Array([1])), (e: LinkError) => e.code === Code.INVALID, sneaky);
+    assert.ok(!existsSync(join(r.dir, "system/etc/x")) && !existsSync(join(r.dir, "vendor/tinkerglass/x")));
     assert.match(await l.diskUsage(), /^Filesystem 1K-blocks Used Available Use% Mounted on\n/);
     await l.close();
   });
@@ -341,28 +370,28 @@ describe("core.link", { timeout: 60_000 }, () => {
     const p = spawn(LINK, [r.version], { env: { ...r.env, TG_LINK_TGD: tgd }, stdio: "ignore" });
     procs.push(p);
     const l = await connect(r);
-    await l.hello(ROLE.WEB_APP, "test", 4000);
+    await l.hello(Role.WEB_APP, "test", 4000);
     const code = (c: number) => (e: LinkError) => e.code === c;
 
-    await assert.rejects(l.install(""), code(CODE.INVALID));
-    await assert.rejects(l.install("data/vendor/tinkerglass/stage"), code(CODE.DENIED), "relative");
-    await assert.rejects(l.install(`${stage}/../../../../vendor`), code(CODE.DENIED), "..");
-    await assert.rejects(l.install("/data/vendor/tinkerglass/stage2"), code(CODE.DENIED), "a sibling sharing the prefix");
-    await assert.rejects(l.install("/vendor/tinkerglass/v1-test"), code(CODE.DENIED));
-    await assert.rejects(l.install(`${stage}/missing`), code(CODE.NOT_FOUND));
-    await assert.rejects(l.install(`${stage}/a-file`), code(CODE.NOT_FOUND), "a stage is a directory");
+    await assert.rejects(l.install(""), code(Code.INVALID));
+    await assert.rejects(l.install("data/vendor/tinkerglass/stage"), code(Code.DENIED), "relative");
+    await assert.rejects(l.install(`${stage}/../../../../vendor`), code(Code.DENIED), "..");
+    await assert.rejects(l.install("/data/vendor/tinkerglass/stage2"), code(Code.DENIED), "a sibling sharing the prefix");
+    await assert.rejects(l.install("/vendor/tinkerglass/v1-test"), code(Code.DENIED));
+    await assert.rejects(l.install(`${stage}/missing`), code(Code.NOT_FOUND));
+    await assert.rejects(l.install(`${stage}/a-file`), code(Code.NOT_FOUND), "a stage is a directory");
     assert.ok(!existsSync(argsLog), "tgd never ran for a refused path");
 
-    await assert.rejects(l.install(`${stage}/bad`), (e: LinkError) => e.code === CODE.INSTALL_VERIFY && /sha256 mismatch: lib\/x\.so/.test(e.message));
+    await assert.rejects(l.install(`${stage}/bad`), (e: LinkError) => e.code === Code.INSTALL_VERIFY && /sha256 mismatch: lib\/x\.so/.test(e.message));
     assert.deepEqual(await l.install(stage), { version: "v2-test" });
     assert.deepEqual(readFileSync(argsLog, "utf8").trim().split("\n"),
       [`commit ${join(r.dir, stage)}/bad`, `commit ${join(r.dir, stage)}`], "tgd commit <stage>, the host path under $TG_ROOT");
 
     const l0 = await connect(r, 0);
-    await l0.hello(ROLE.WEB_APP, "test", 4000);
+    await l0.hello(Role.WEB_APP, "test", 4000);
     const slow = l.install(`${stage}/slow`);
     await until(() => readFileSync(argsLog, "utf8").includes("/slow"), 3000, "the slow commit");
-    await assert.rejects(l0.install(stage), code(CODE.INSTALL_BUSY));
+    await assert.rejects(l0.install(stage), code(Code.INSTALL_BUSY));
     assert.deepEqual(await slow, { version: "v2-test" });
     await l0.close();
     await l.close();
@@ -378,7 +407,7 @@ describe("core.link", { timeout: 60_000 }, () => {
     const log = join(r.dir, "data/vendor/tinkerglass/log/tinkerglass.log");
     await until(() => existsSync(log), 3000, "the link's first log line");
     const l = await connect(r);
-    await l.hello(ROLE.WEB_APP, "test", 4000);
+    await l.hello(Role.WEB_APP, "test", 4000);
     const g = new LinkGoggles(l);
     assert.equal((await g.status())?.version, "9.9", "tgd's JSON line, the noise before it skipped");
     const lines = (n: number, from: number) => Array.from({ length: n }, (_, i) => `line ${from + i} ${"x".repeat(80)}`).join("\n") + "\n";
@@ -397,17 +426,17 @@ describe("core.link", { timeout: 60_000 }, () => {
     const r = makeRoot();
     startLink(r);
     const l = await connect(r);
-    await l.hello(ROLE.WEB_APP, "test", 4000);
+    await l.hello(Role.WEB_APP, "test", 4000);
     const seen: LinkEvent[] = [];
     l.onEvent((e) => seen.push(e));
-    await l.subscribe([TOPIC.STATUS, TOPIC.CONFIG]);
+    await l.subscribe([Topic.STATUS, Topic.CONFIG]);
     await sleep(700);
     writeFileSync(join(r.dir, "data/vendor/tinkerglass/config/quick.conf"), "on=0\n");
-    await until(() => seen.some((e) => e.type === "config" && e.mod === "quick"), 3000, "the config event");
+    await until(() => seen.some((e) => e.$case === "config" && e.value.mod === "quick"), 3000, "the config event");
     writeFileSync(join(r.run, "session"), "mode=boot tgd=1 ui=5 started=4 healthy=0\n");
-    await until(() => seen.some((e) => e.type === "status"), 3000, "the status event");
+    await until(() => seen.some((e) => e.$case === "status"), 3000, "the status event");
     // answers still find their requests between events
-    assert.equal((await l.getConfig("quick")).quick.on, "0");
+    assert.equal(settings((await l.getConfig("quick")).mods[0].values).on, "0");
     await l.close();
   });
 

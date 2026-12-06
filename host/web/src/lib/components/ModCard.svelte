@@ -26,8 +26,6 @@
   let values = $state<Record<string, Value>>({});
   let savedValues = $state<Record<string, Value>>({});
   let changed = $state<string[]>([]);   // keys edited since the last load or save
-  let justSaved = $state(false);
-  let saveTimer: ReturnType<typeof setTimeout> | undefined;
   const dirty = $derived(changed.length > 0);
   $effect(() => {
     const d = dirty;
@@ -40,13 +38,9 @@
   const saveMode = $derived<"dirty" | "manual" | "auto" | "session">(
     dirty ? "dirty" : hasManual ? "manual" : hasConfig || hasData ? "auto" : "session",
   );
+  // a save of this mod just finished: the pill says "Saved" in place for a moment (no extra row)
+  const justSaved = $derived(app.savedFor === id);
   const iconName = $derived<IconName>(id === "pcdisplay" ? "monitor" : id === "background" ? "image" : id === "sounds" ? "bolt" : "puzzle");
-
-  function flashSaved() {
-    justSaved = true;
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => { justSaved = false; }, 2500);
-  }
 
   // as the goggles store them (they check each value against the installed schema)
   const stored = (v: Value) => (typeof v === "boolean" ? (v ? "1" : "0") : String(v));
@@ -58,13 +52,13 @@
     if (manifest?.config?.[key]?.live) {
       if (!commit) return;
       changed = changed.filter((k) => k !== key);
-      void app.setConfig(id, only([key])).then(() => { if (!app.error) flashSaved(); });
+      void app.setConfig(id, only([key]));
     } else if (!changed.includes(key)) changed = [...changed, key];
   };
   const save = () => {
     const keys = changed;
     changed = [];
-    void app.setConfig(id, only(keys)).then(() => { if (!app.error) { savedValues = { ...values }; flashSaved(); } });
+    void app.setConfig(id, only(keys)).then(() => { if (!app.error) savedValues = { ...values }; });
   };
   const discard = () => {
     values = { ...savedValues };
@@ -90,7 +84,6 @@
     if (!f) return;
     if (f.size > slot.max_kb * 1024) { app.error = `${f.name} is larger than ${slot.max_kb} KB`; return; }
     await app.setData(id, slot.file, new Uint8Array(await f.arrayBuffer()));
-    if (!app.error) flashSaved();
     input.value = "";
   }
 </script>
@@ -178,9 +171,7 @@
 
   {#if saveMode === "auto" || (saveMode === "manual" && !dirty)}
     <p class="small muted save-hint">
-      {#if justSaved}
-        <Icon name="check" size={14} /> Saved to the goggles.
-      {:else if saveMode === "auto"}
+      {#if saveMode === "auto"}
         Changes apply and save to the goggles immediately.
       {:else}
         Changes are saved only when you click Save.
@@ -214,6 +205,9 @@
   h3 { font-size: 18px; }
   h3 + .muted { font-weight: 500; }
   .tight { gap: 5px; }
+  /* the save state swaps text in place: the pill keeps its width, so nothing moves */
+  .save-pill { display: flex; justify-content: flex-end; }
+  .save-pill .pill { min-width: 8em; justify-content: center; }
   .fields { gap: 14px; }
   .field { display: grid; gap: 4px; max-width: 460px; }
   label.small { display: grid; gap: 5px; font-weight: 560; }

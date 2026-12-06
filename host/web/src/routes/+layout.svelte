@@ -13,13 +13,16 @@
   import { updates } from "#web/update.svelte.ts";
   let { children } = $props();
 
-  onMount(() => void updates.start());
+  onMount(() => {
+    updates.idle = () => !app.dev && !app.busy;   // nothing connected, nothing running: a switch costs nothing
+    void updates.start();
+  });
   // phones: the firmware warning stays on screen, its explanation opens on a tap
   let explain = $state(typeof matchMedia === "undefined" || matchMedia("(min-width: 600px)").matches);
   const fwWarn = $derived(firmwareWarning(connection.fw, connection.connected));
   const here = (p: string) => page.url.pathname.endsWith(p) ? "page" : undefined;
   // the app's state is in this bundle anyway (UpdateNotice); the header shows whether the mods run
-  const running = $derived(connection.connected && app.running);
+  const running = $derived(connection.connected && app.running && !app.lost);
 </script>
 
 <svelte:head>

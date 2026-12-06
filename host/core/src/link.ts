@@ -4,23 +4,21 @@
 // for any byte pipe; `openInterface` gives one over the WebUSB API (navigator.usb in the browser),
 // which also opens the video interface for PC Display.
 //
-// The messages are coded by hand (a protobuf runtime would be most of the code); the host tests
-// run them against core.link's nanopb code (device/core/link/test).
+// The messages, their types and the enums are ts-proto's code (./gen, `./tg dev proto`), exported
+// from here; the host tests run them against core.link's nanopb code (device/core/link/test).
 import { device as contract } from "./contract.ts";
+import {
+  ClientMessage, Code, PowerAction, Protocol, ServerMessage,
+  type Capability, type Config, type ConfigSet, type Event, type FileData, type Launch, type Launched,
+  type Install, type Installed, type ModSchema, type Request, type Response, type Role, type Setting, type Status, type Topic, type Welcome,
+} from "./gen/tinkerglass-control.ts";
+
+export * from "./gen/tinkerglass-control.ts";
 
 export const FRAME_MAGIC = 0x54;          // 'T'
 export const FRAME_VERSION = 1;
 export const FRAME_HEADER = 8;
 export const PAYLOAD_MAX = contract.limits.link_payload_max;
-export const PROTOCOL = 1;                // Protocol.PROTOCOL_V1
-
-export const ROLE = { WEB_APP: 1, PC_APP: 2, CLI: 3 } as const;
-export const CAPABILITY = { LAUNCH: 1, STATUS: 2, CONFIG: 3, FILES: 4, EVENTS: 5, RELOAD: 6, SCHEMA: 7, INSTALL: 8 } as const;
-export const CODE = {
-  OK: 0, UNKNOWN_REQUEST: 1, INVALID: 2, NOT_INSTALLED: 3, NO_UI: 4, ALREADY_RUNNING: 5, FAILED: 6, TIMEOUT: 7,
-  DENIED: 8, NOT_FOUND: 9, IO: 10, INSTALL_VERIFY: 11, INSTALL_BUSY: 12,
-} as const;
-export const TOPIC = { STATUS: 1, CONFIG: 2 } as const;
 /** bytes per ReadFile/WriteFile piece (the server's limit) */
 export const FILE_CHUNK = 12 * 1024;
 
@@ -29,332 +27,19 @@ export const USB_CLASS = 0xff;
 export const USB_SUBCLASS = 0x54;
 export const USB_PROTOCOL = contract.usb.protocols;
 
-// ---- protobuf wire format (the part this protocol uses) ---------------------------------
+/** An event of a subscribed topic; `closing` also when the link is lost. */
+export type LinkEvent = NonNullable<Event["body"]>;
 
-class Writer {
-  private b: number[] = [];
-  varint(v: number) {
-    while (v >= 0x80) { this.b.push((v % 0x80) | 0x80); v = Math.floor(v / 0x80); }
-    this.b.push(v);
-    return this;
-  }
-  tag(field: number, wire: number) { return this.varint(field * 8 + wire); }
-  uint(field: number, v: number) { return v ? this.tag(field, 0).varint(v) : this; }
-  /** int64: a negative value is its 64-bit two's complement (ten bytes) */
-  int64(field: number, v: number) {
-    if (v >= 0) return this.uint(field, v);
-    let x = BigInt.asUintN(64, BigInt(v));
-    this.tag(field, 0);
-    while (x >= 0x80n) { this.b.push(Number(x & 0x7fn) | 0x80); x >>= 7n; }
-    this.b.push(Number(x));
-    return this;
-  }
-  bool(field: number, v: boolean) { return v ? this.tag(field, 0).varint(1) : this; }
-  bytes(field: number, v: Uint8Array) { this.tag(field, 2).varint(v.length); for (const x of v) this.b.push(x); return this; }
-  string(field: number, v: string) { return v ? this.bytes(field, new TextEncoder().encode(v)) : this; }
-  /** sub-messages are always written, also when empty (a oneof member that is set) */
-  message(field: number, w: Writer) { return this.bytes(field, w.finish()); }
-  finish() { return Uint8Array.from(this.b); }
-}
+/** Settings as a record (key → value), the way hosts use them. */
+export const settings = (values: Setting[]): Record<string, string> =>
+  Object.fromEntries(values.filter((v) => v.key).map((v) => [v.key, v.value]));
 
-type Field = { field: number; value: number | Uint8Array };
-function* fields(b: Uint8Array): Generator<Field> {
-  let i = 0;
-  const varint = () => {
-    let v = 0, mul = 1, byte;
-    do {
-      if (i >= b.length) throw new Error("truncated varint");
-      byte = b[i++];
-      v += (byte & 0x7f) * mul;
-      mul *= 0x80;
-    } while (byte & 0x80);
-    return v;
-  };
-  while (i < b.length) {
-    const key = varint(), field = Math.floor(key / 8), wire = key % 8;
-    if (wire === 0) yield { field, value: varint() };
-    else if (wire === 2) {
-      const n = varint();
-      if (i + n > b.length) throw new Error("truncated field");
-      yield { field, value: b.subarray(i, i + n) };
-      i += n;
-    } else if (wire === 1) i += 8;
-    else if (wire === 5) i += 4;
-    else throw new Error(`wire type ${wire}`);
-  }
-}
-const text = (v: number | Uint8Array) => (typeof v === "number" ? "" : new TextDecoder().decode(v));
-const num = (v: number | Uint8Array) => (typeof v === "number" ? v : 0);
-const sub = (v: number | Uint8Array) => (typeof v === "number" ? new Uint8Array() : v);
+type Replies = { [R in NonNullable<Response["body"]> as R["$case"]]: R["value"] };
 
-// ---- messages ------------------------------------------------------------------------------
-
-export interface LaunchRequest {
-  entry: string;
-  args?: string[];
-  replace?: boolean;
-  readyTimeoutMs?: number;
-}
-
-export interface Welcome { protocol: number; version: string; interface: number; capabilities: number[] }
-export interface App { entry: string; label: string; pid: number; ready: boolean }
-export interface Status {
-  version: string; session: string; healthy: boolean; apps: App[];
-  /** `tgd status` as tgd prints it (JSON), "" from a server before it */
-  tgd: string;
-}
-export interface SchemaField {
-  key: string; type: "bool" | "int" | "enum" | "string"; label: string; defaultValue: string;
-  options: string[]; min: number; max: number; step: number; unit: string; live: boolean;
-}
-export interface ModSchema { mod: string; name: string; fields: SchemaField[] }
-export interface ConfigSet { values: Record<string, string>; reloadNeeded: boolean; reloading: boolean }
-export interface FileData { exists: boolean; size: number; offset: number; data: Uint8Array }
-export interface Installed { version: string }
-
-export interface Response {
-  id: number; code: number; message: string;
-  launch?: { pid: number; ready: boolean };
-  status?: Status;
-  config?: Record<string, Record<string, string>>;
-  configSet?: ConfigSet;
-  file?: FileData;
-  written?: { size: number };
-  df?: string;
-  schema?: ModSchema;
-  installed?: Installed;
-}
-export type LinkEvent = { type: "status" } | { type: "config"; mod: string } | { type: "closing"; reason: string };
-export type ServerMessage = { type: "welcome"; welcome: Welcome } | { type: "response"; response: Response }
-  | { type: "event"; event: LinkEvent } | { type: "unknown" };
-
-export interface WriteRequest { path: string; offset?: number; data?: Uint8Array; last?: boolean; remove?: boolean }
-
-export const encode = {
-  hello(role: number, client: string): Uint8Array {
-    return new Writer().message(1, new Writer().uint(1, role).uint(2, PROTOCOL).string(3, client)).finish();
-  },
-  launch(id: number, l: LaunchRequest): Uint8Array {
-    const m = new Writer().string(1, l.entry);
-    for (const a of l.args ?? []) m.string(2, a);
-    m.bool(3, !!l.replace).uint(4, l.readyTimeoutMs ?? 0);
-    return new Writer().message(2, new Writer().uint(1, id).message(2, m)).finish();
-  },
-  status(id: number): Uint8Array {
-    return request(id, 3, new Writer());
-  },
-  getConfig(id: number, mod = ""): Uint8Array {
-    return request(id, 4, new Writer().string(1, mod));
-  },
-  setConfig(id: number, mod: string, values: Record<string, string>, apply: boolean): Uint8Array {
-    const m = new Writer().string(1, mod);
-    for (const [k, v] of Object.entries(values)) m.message(2, new Writer().string(1, k).string(2, v));
-    return request(id, 5, m.bool(3, apply));
-  },
-  readFile(id: number, path: string, offset: number, length: number): Uint8Array {
-    return request(id, 6, new Writer().string(1, path).int64(2, offset).uint(3, length));
-  },
-  writeFile(id: number, w: WriteRequest): Uint8Array {
-    const m = new Writer().string(1, w.path).uint(2, w.offset ?? 0);
-    if (w.data?.length) m.bytes(3, w.data);
-    return request(id, 7, m.bool(4, !!w.last).bool(5, !!w.remove));
-  },
-  diskUsage(id: number): Uint8Array {
-    return request(id, 8, new Writer());
-  },
-  reload(id: number): Uint8Array {
-    return request(id, 9, new Writer());
-  },
-  getSchema(id: number, mod: string): Uint8Array {
-    return request(id, 10, new Writer().string(1, mod));
-  },
-  install(id: number, stagePath: string): Uint8Array {
-    return request(id, 11, new Writer().string(1, stagePath));
-  },
-  subscribe(topics: number[]): Uint8Array {
-    const m = new Writer();
-    for (const t of topics) m.tag(1, 0).varint(t);
-    return new Writer().message(3, m).finish();
-  },
-};
-
-/** ClientMessage.request: Request { id, <body field>: m } */
-function request(id: number, body: number, m: Writer): Uint8Array {
-  return new Writer().message(2, new Writer().uint(1, id).message(body, m)).finish();
-}
-
-/** repeated Setting { key = 1; value = 2 } of a message, as a record */
-function settings(b: Uint8Array, field: number): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const f of fields(b)) {
-    if (f.field !== field) continue;
-    let k = "", v = "";
-    for (const g of fields(sub(f.value))) {
-      if (g.field === 1) k = text(g.value);
-      else if (g.field === 2) v = text(g.value);
-    }
-    if (k) out[k] = v;
-  }
-  return out;
-}
-
-function decodeConfig(b: Uint8Array): Record<string, Record<string, string>> {
-  const out: Record<string, Record<string, string>> = {};
-  for (const f of fields(b)) {
-    if (f.field !== 1) continue;
-    let mod = "";
-    for (const g of fields(sub(f.value))) if (g.field === 1) mod = text(g.value);
-    if (mod) out[mod] = settings(sub(f.value), 2);
-  }
-  return out;
-}
-
-function decodeFile(b: Uint8Array): FileData {
-  const d: FileData = { exists: false, size: 0, offset: 0, data: new Uint8Array() };
-  for (const f of fields(b)) {
-    if (f.field === 1) d.exists = num(f.value) !== 0;
-    else if (f.field === 2) d.size = num(f.value);
-    else if (f.field === 3) d.offset = num(f.value);
-    else if (f.field === 4) d.data = sub(f.value).slice();
-  }
-  return d;
-}
-
-/** int32 from a varint (a negative one arrives as its 64-bit two's complement) */
-const int32 = (v: number | Uint8Array) => { const n = num(v); return n > 0x7fffffff ? n - 2 ** 64 : n; };
-
-function decodeSchema(b: Uint8Array): ModSchema {
-  const m: ModSchema = { mod: "", name: "", fields: [] };
-  for (const f of fields(b)) {
-    if (f.field === 1) m.mod = text(f.value);
-    else if (f.field === 2) m.name = text(f.value);
-    else if (f.field === 3) {
-      const x: SchemaField = { key: "", type: "string", label: "", defaultValue: "", options: [], min: 0, max: 0, step: 0, unit: "", live: false };
-      for (const g of fields(sub(f.value))) {
-        if (g.field === 1) x.key = text(g.value);
-        else if (g.field === 2) x.type = text(g.value) as SchemaField["type"];
-        else if (g.field === 3) x.label = text(g.value);
-        else if (g.field === 4) x.defaultValue = text(g.value);
-        else if (g.field === 5) x.options.push(text(g.value));
-        else if (g.field === 6) x.min = int32(g.value);
-        else if (g.field === 7) x.max = int32(g.value);
-        else if (g.field === 8) x.step = int32(g.value);
-        else if (g.field === 9) x.unit = text(g.value);
-        else if (g.field === 10) x.live = num(g.value) !== 0;
-      }
-      m.fields.push(x);
-    }
-  }
-  return m;
-}
-
-function decodeEvent(b: Uint8Array): LinkEvent | null {
-  for (const f of fields(b)) {
-    if (f.field === 1) return { type: "status" };
-    if (f.field === 2) {
-      let mod = "";
-      for (const g of fields(sub(f.value))) if (g.field === 1) mod = text(g.value);
-      return { type: "config", mod };
-    }
-    if (f.field === 3) {
-      let reason = "";
-      for (const g of fields(sub(f.value))) if (g.field === 1) reason = text(g.value);
-      return { type: "closing", reason };
-    }
-  }
-  return null;
-}
-
-function decodeStatus(b: Uint8Array): Status {
-  const s: Status = { version: "", session: "", healthy: false, apps: [], tgd: "" };
-  for (const { field, value } of fields(b)) {
-    if (field === 1) s.version = text(value);
-    else if (field === 2) s.session = text(value);
-    else if (field === 3) s.healthy = num(value) !== 0;
-    else if (field === 4) {
-      const a: App = { entry: "", label: "", pid: 0, ready: false };
-      for (const f of fields(sub(value))) {
-        if (f.field === 1) a.entry = text(f.value);
-        else if (f.field === 2) a.label = text(f.value);
-        else if (f.field === 3) a.pid = num(f.value);
-        else if (f.field === 4) a.ready = num(f.value) !== 0;
-      }
-      s.apps.push(a);
-    } else if (field === 5) s.tgd = text(value);
-  }
-  return s;
-}
-
-export function decode(b: Uint8Array): ServerMessage {
-  for (const { field, value } of fields(b)) {
-    if (field === 1) {
-      const w: Welcome = { protocol: 0, version: "", interface: 0, capabilities: [] };
-      for (const f of fields(sub(value))) {
-        if (f.field === 1) w.protocol = num(f.value);
-        else if (f.field === 2) w.version = text(f.value);
-        else if (f.field === 3) w.interface = num(f.value);
-        else if (f.field === 4) {
-          if (typeof f.value === "number") w.capabilities.push(f.value);
-          else { for (const c of fields(packed(f.value))) w.capabilities.push(num(c.value)); }
-        }
-      }
-      return { type: "welcome", welcome: w };
-    }
-    if (field === 2) {
-      const r: Response = { id: 0, code: 0, message: "" };
-      for (const f of fields(sub(value))) {
-        if (f.field === 1) r.id = num(f.value);
-        else if (f.field === 2) r.code = num(f.value);
-        else if (f.field === 3) r.message = text(f.value);
-        else if (f.field === 4) {
-          const l = { pid: 0, ready: false };
-          for (const g of fields(sub(f.value))) {
-            if (g.field === 1) l.pid = num(g.value);
-            else if (g.field === 2) l.ready = num(g.value) !== 0;
-          }
-          r.launch = l;
-        } else if (f.field === 5) r.status = decodeStatus(sub(f.value));
-        else if (f.field === 6) r.config = decodeConfig(sub(f.value));
-        else if (f.field === 7) {
-          const v = sub(f.value);
-          const cs: ConfigSet = { values: settings(v, 1), reloadNeeded: false, reloading: false };
-          for (const g of fields(v)) {
-            if (g.field === 2) cs.reloadNeeded = num(g.value) !== 0;
-            else if (g.field === 3) cs.reloading = num(g.value) !== 0;
-          }
-          r.configSet = cs;
-        } else if (f.field === 8) r.file = decodeFile(sub(f.value));
-        else if (f.field === 9) {
-          r.written = { size: 0 };
-          for (const g of fields(sub(f.value))) if (g.field === 1) r.written.size = num(g.value);
-        } else if (f.field === 10) {
-          r.df = "";
-          for (const g of fields(sub(f.value))) if (g.field === 1) r.df = text(g.value);
-        } else if (f.field === 11) r.schema = decodeSchema(sub(f.value));
-        else if (f.field === 12) {
-          r.installed = { version: "" };
-          for (const g of fields(sub(f.value))) if (g.field === 1) r.installed.version = text(g.value);
-        }
-      }
-      return { type: "response", response: r };
-    }
-    if (field === 3) {
-      const ev = decodeEvent(sub(value));
-      return ev ? { type: "event", event: ev } : { type: "unknown" };
-    }
-  }
-  return { type: "unknown" };
-}
-
-/** A packed repeated varint field, re-tagged so `fields` reads it (field 1 for each). */
-function packed(b: Uint8Array): Uint8Array {
-  const out: number[] = [];
-  let i = 0;
-  while (i < b.length) {
-    out.push(0x08);
-    do { out.push(b[i]); } while (b[i++] & 0x80 && i < b.length);
-  }
-  return Uint8Array.from(out);
+/** The body of a response, if it is the expected one. */
+function reply<C extends keyof Replies>(r: Response, c: C): Replies[C] | undefined {
+  const b = r.body;
+  return b?.$case === c ? (b.value as Replies[C]) : undefined;
 }
 
 // ---- framing -------------------------------------------------------------------------------
@@ -402,8 +87,8 @@ export interface Pipe {
 }
 
 export class LinkError extends Error {
-  readonly code?: number;
-  constructor(message: string, code?: number) { super(message); this.code = code; }
+  readonly code?: Code;
+  constructor(message: string, code?: Code) { super(message); this.code = code; }
 }
 
 const withTimeout = <T>(p: Promise<T>, ms: number, what: string) =>
@@ -412,11 +97,15 @@ const withTimeout = <T>(p: Promise<T>, ms: number, what: string) =>
     p.then((v) => { clearTimeout(t); ok(v); }, (e) => { clearTimeout(t); fail(e); });
   });
 
+const send = (m: ClientMessage) => frame(ClientMessage.encode(m).finish());
+
+export interface WriteRequest { path: string; offset?: number; data?: Uint8Array; last?: boolean; remove?: boolean }
+
 export class ControlLink {
   private reader = new FrameReader();
   private queue: Uint8Array[] = [];
   private nextId = 1;
-  private pending = new Map<number, (r: Response) => void>();
+  private pending = new Map<number, { ok: (r: Response) => void; fail: (e: Error) => void }>();
   private listeners = new Set<(e: LinkEvent) => void>();
   private pumping = false;
   private closed = false;
@@ -428,7 +117,7 @@ export class ControlLink {
   constructor(pipe: Pipe) { this.pipe = pipe; }
 
   /** Is this request known to the server (its Welcome lists the capability)? */
-  can(capability: number) { return !!this.welcome?.capabilities.includes(capability); }
+  can(capability: Capability) { return !!this.welcome?.capabilities.includes(capability); }
 
   /** Events of the subscribed topics, and a closing/lost notice; returns the unsubscribe. */
   onEvent(fn: (e: LinkEvent) => void): () => void {
@@ -443,38 +132,42 @@ export class ControlLink {
     void (async () => {
       try {
         for (;;) {
-          const m = await this.next();
-          if (m.type === "response") {
-            const done = this.pending.get(m.response.id);
-            if (done) { this.pending.delete(m.response.id); done(m.response); }
-          } else if (m.type === "event") {
-            for (const l of this.listeners) l(m.event);
+          const m = (await this.next()).body;
+          if (m?.$case === "response") {
+            const done = this.pending.get(m.value.id);
+            if (done) { this.pending.delete(m.value.id); done.ok(m.value); }
+          } else if (m?.$case === "event" && m.value.body) {
+            for (const l of this.listeners) l(m.value.body);
           }
         }
       } catch (e) {
         this.lost = e instanceof Error ? e : new Error(String(e));
-        if (!this.closed) for (const l of this.listeners) l({ type: "closing", reason: this.lost.message });
+        // requests in flight can't be answered any more: fail them now, not at their timeout
+        const gone = new LinkError(`the control link is gone: ${this.lost.message}`);
+        for (const p of this.pending.values()) p.fail(gone);
+        this.pending.clear();
+        if (!this.closed) for (const l of this.listeners) l({ $case: "closing", value: { reason: this.lost.message } });
       }
     })();
   }
 
   private async next(): Promise<ServerMessage> {
     while (!this.queue.length) this.queue.push(...this.reader.push(await this.pipe.recv()));
-    return decode(this.queue.shift()!);
+    return ServerMessage.decode(this.queue.shift()!);
   }
 
   /** Hello → Welcome; afterwards a reader runs for answers and events. A goggle without a
    *  session does not answer: then this times out. The write is inside the timeout too: with the
    *  USB mode on but nothing serving the interface (mods stopped or uninstalled) the bulk write
    *  itself never completes. */
-  async hello(role: number, client: string, timeoutMs = 2000): Promise<Welcome> {
+  async hello(role: Role, client: string, timeoutMs = 2000): Promise<Welcome> {
     let step = "write";
     const exchange = (async () => {
-      await this.pipe.send(frame(encode.hello(role, client)));
+      await this.pipe.send(send({ body: { $case: "hello", value: { role, protocol: Protocol.V1, client } } }));
       step = "reply";
       for (;;) {                              // skip a reply that was queued for an earlier client
-        const m = await this.next();
-        if (m.type === "welcome") return m.welcome;
+        const m = (await this.next()).body;
+        if (m?.$case === "welcome") return m.value;
       }
     })();
     // say which step stalled: a write that never completes (the PC side: the driver, another
@@ -492,43 +185,49 @@ export class ControlLink {
     return this.welcome;
   }
 
-  private async request(encodeFn: (id: number) => Uint8Array, timeoutMs: number): Promise<Response> {
+  private async request(body: Request["body"], timeoutMs: number): Promise<Response> {
     if (this.lost) throw new LinkError(`the control link is gone: ${this.lost.message}`);
     const id = this.nextId++;
-    const wait = new Promise<Response>((ok) => this.pending.set(id, ok));
-    await this.pipe.send(frame(encodeFn(id)));
+    const wait = new Promise<Response>((ok, fail) => this.pending.set(id, { ok, fail }));
+    wait.catch(() => {});
+    const exchange = Promise.all([
+      this.pipe.send(send({ body: { $case: "request", value: { id, body } } })),
+      wait,
+    ]).then(([, response]) => response);
     try {
-      return await withTimeout(wait, timeoutMs, "the goggles did not answer the request in time");
+      return await withTimeout(exchange, timeoutMs, "the goggles did not answer the request in time");
     } finally {
       this.pending.delete(id);
     }
   }
 
-  private async ok(encodeFn: (id: number) => Uint8Array, what: string, timeoutMs = 5000): Promise<Response> {
-    const r = await this.request(encodeFn, timeoutMs);
-    if (r.code !== CODE.OK) throw new LinkError(r.message || `${what} failed (code ${r.code})`, r.code);
+  /** A request that must succeed. */
+  private async ok(body: Request["body"], what: string, timeoutMs = 5000): Promise<Response> {
+    const r = await this.request(body, timeoutMs);
+    if (r.code !== Code.OK) throw new LinkError(r.message || `${what} failed (code ${r.code})`, r.code);
     return r;
   }
 
-  async subscribe(topics: number[]) {
-    await this.pipe.send(frame(encode.subscribe(topics)));
+  async subscribe(topics: Topic[]) {
+    await this.pipe.send(send({ body: { $case: "subscribe", value: { topics } } }));
   }
 
   /** Every setting of a mod (or of every mod with settings), defaults filled in. */
-  async getConfig(mod = ""): Promise<Record<string, Record<string, string>>> {
-    return (await this.ok((id) => encode.getConfig(id, mod), "reading the settings")).config ?? {};
+  async getConfig(mod = ""): Promise<Config> {
+    return reply(await this.ok({ $case: "getConfig", value: { mod } }, "reading the settings"), "config") ?? { mods: [] };
   }
 
   /** Change some settings of a mod (checked on the goggles); `apply` reloads the UI when one
    *  that is not live changed. */
   async setConfig(mod: string, values: Record<string, string>, apply: boolean): Promise<ConfigSet> {
-    const r = await this.ok((id) => encode.setConfig(id, mod, values, apply), "saving the settings");
-    return r.configSet ?? { values: {}, reloadNeeded: false, reloading: false };
+    const list = Object.entries(values).map(([key, value]) => ({ key, value }));
+    return reply(await this.ok({ $case: "setConfig", value: { mod, values: list, apply } }, "saving the settings"), "configSet")
+      ?? { values: [], reloadNeeded: false, reloading: false };
   }
 
   /** One piece of a file (offset < 0: from the end). */
   async readFile(path: string, offset = 0, length = FILE_CHUNK): Promise<FileData> {
-    return (await this.ok((id) => encode.readFile(id, path, offset, length), `reading ${path}`)).file
+    return reply(await this.ok({ $case: "readFile", value: { path, offset, length } }, `reading ${path}`), "file")
       ?? { exists: false, size: 0, offset: 0, data: new Uint8Array() };
   }
 
@@ -556,49 +255,61 @@ export class ControlLink {
     do {
       const piece = data.subarray(off, off + FILE_CHUNK);
       const last = off + piece.length >= data.length;
-      await this.ok((id) => encode.writeFile(id, { path, offset: off, data: piece, last }), `writing ${path}`);
+      await this.ok({ $case: "writeFile", value: { path, offset: off, data: piece, last, remove: false } }, `writing ${path}`);
       off += piece.length;
       progress?.(off, data.length);
     } while (off < data.length);
   }
 
   async removeFile(path: string) {
-    await this.ok((id) => encode.writeFile(id, { path, remove: true }), `deleting ${path}`);
+    await this.ok({ $case: "writeFile", value: { path, offset: 0, data: new Uint8Array(), last: false, remove: true } }, `deleting ${path}`);
   }
 
   /** `df -k` of the goggles */
   async diskUsage(): Promise<string> {
-    return (await this.ok((id) => encode.diskUsage(id), "reading the disk usage")).df ?? "";
+    return reply(await this.ok({ $case: "diskUsage", value: {} }, "reading the disk usage"), "diskUsage")?.df ?? "";
   }
 
   /** What a mod's settings are (types, labels, choices, ranges, defaults), from the installed schema. */
   async getSchema(mod: string): Promise<ModSchema> {
-    const r = await this.ok((id) => encode.getSchema(id, mod), `reading the settings of ${mod}`);
-    return r.schema ?? { mod, name: mod, fields: [] };
+    return reply(await this.ok({ $case: "getSchema", value: { mod } }, `reading the settings of ${mod}`), "schema") ?? { mod, name: mod, fields: [] };
   }
 
   /** Reload the goggles' UI with the mods (as a changed setting that is not live needs). */
   async reload() {
-    await this.ok((id) => encode.reload(id), "the reload");
+    await this.ok({ $case: "reload", value: {} }, "the reload");
   }
 
-  /** Commit a bundle already staged inside tgd's staging dir; resolves with the new current version. */
-  async install(stagePath: string): Promise<Installed> {
-    const r = await this.ok((id) => encode.install(id, stagePath), `installing ${stagePath}`, 120_000);
-    return r.installed ?? { version: "" };
+  /** Reboot the goggles, or switch them off as the power button does. The session does it after
+   *  this answer; the link closes on the way. */
+  async power(off: boolean) {
+    await this.ok({ $case: "power", value: { action: off ? PowerAction.OFF : PowerAction.REBOOT } }, off ? "the power-off" : "the reboot");
+  }
+
+  /** Commit a bundle that is already staged inside tgd's staging dir (an eyepiece-pc marketplace
+   *  or updater download, sha256+ed25519 verified host-side). `stagePath` must be an absolute path
+   *  inside that directory. The 120-s default covers tgd's cmd_commit worst case. Throws LinkError
+   *  on any non-OK code (CODE_INSTALL_VERIFY, CODE_INSTALL_BUSY, CODE_DENIED, …) with the server's
+   *  message. On OK resolves with the newly-installed version id. */
+  async install(stagePath: string, timeoutMs = 120000): Promise<Installed> {
+    const r = await this.request({ $case: "install", value: { stagePath } }, timeoutMs);
+    if (r.code !== Code.OK) throw new LinkError(r.message || `install failed (code ${r.code})`, r.code);
+    return { version: "", ...reply(r, "installed") };
   }
 
   /** Start an app as a menu tap does; resolves with its pid once it reported ready. */
-  async launch(l: LaunchRequest): Promise<{ pid: number; ready: boolean; code: number }> {
-    const r = await this.request((id) => encode.launch(id, l), (l.readyTimeoutMs ?? 0) + 6000);
-    if (r.code !== CODE.OK && r.code !== CODE.ALREADY_RUNNING) throw new LinkError(r.message || `launch failed (code ${r.code})`, r.code);
-    return { pid: r.launch?.pid ?? 0, ready: r.launch?.ready ?? false, code: r.code };
+  async launch(l: Pick<Launch, "entry"> & Partial<Launch>): Promise<Launched & { code: Code }> {
+    const value: Launch = { args: [], replace: false, readyTimeoutMs: 0, ...l };
+    const r = await this.request({ $case: "launch", value }, value.readyTimeoutMs + 6000);
+    if (r.code !== Code.OK && r.code !== Code.ALREADY_RUNNING) throw new LinkError(r.message || `launch failed (code ${r.code})`, r.code);
+    return { pid: 0, ready: false, ...reply(r, "launch"), code: r.code };
   }
 
-  async status(): Promise<Status> {
-    const r = await this.request((id) => encode.status(id), 8000);
-    if (r.code !== CODE.OK || !r.status) throw new LinkError(r.message || `status failed (code ${r.code})`, r.code);
-    return r.status;
+  async status(timeoutMs = 8000): Promise<Status> {
+    const r = await this.request({ $case: "status", value: {} }, timeoutMs);
+    const s = reply(r, "status");
+    if (r.code !== Code.OK || !s) throw new LinkError(r.message || `status failed (code ${r.code})`, r.code);
+    return s;
   }
 
   /** Let go of the interface; the reader's pending read ends without a "closing" event. */
@@ -641,14 +352,6 @@ export async function openInterface(dev: USBDevice, protocol: number, what = "in
   }
   const packetSize = epOut.packetSize || 512;
   let closed = false;
-  // Keep several bulk IN transfers in flight so the kernel URB pool stays full
-  // and the device-side send() doesn't stall while we hand one completion up to
-  // the parser. Four × 64 KiB tracks a 1080p MJPEG frame without needing a
-  // bigger per-call allocation.
-  const PIPELINE = 4;
-  const pump = (): Promise<USBInTransferResult> => dev.transferIn(epIn.endpointNumber, 64 * 1024);
-  const inflight: Promise<USBInTransferResult>[] = [];
-  for (let i = 0; i < PIPELINE; i++) inflight.push(pump());
   return {
     interfaceNumber: iface.interfaceNumber,
     packetSize,
@@ -658,8 +361,7 @@ export async function openInterface(dev: USBDevice, protocol: number, what = "in
       if (data.length % packetSize === 0) await dev.transferOut(epOut.endpointNumber, new Uint8Array(0));
     },
     async recv() {
-      const r = await inflight.shift()!;
-      if (!closed) inflight.push(pump());
+      const r = await dev.transferIn(epIn.endpointNumber, 64 * 1024);
       if (r.status !== "ok") throw new LinkError(`USB read: ${r.status}`);
       return r.data ? new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength) : new Uint8Array(0);
     },
@@ -667,15 +369,12 @@ export async function openInterface(dev: USBDevice, protocol: number, what = "in
       if (closed) return;
       closed = true;
       try { await dev.releaseInterface(iface.interfaceNumber); } catch { /* already gone */ }
-      // Drain any remaining in-flight promises so they don't leak as unhandled rejections.
-      // The interface release above causes the kernel to cancel them with a non-ok status.
-      while (inflight.length) { try { await inflight.shift(); } catch { /* cancelled */ } }
     },
   };
 }
 
 /** The control link on control 0 (the web app's) or 1, after Hello. */
-export async function connectControl(dev: USBDevice, which: 0 | 1, role: number, client: string): Promise<ControlLink> {
+export async function connectControl(dev: USBDevice, which: 0 | 1, role: Role, client: string): Promise<ControlLink> {
   const pipe = await openInterface(dev, which === 0 ? USB_PROTOCOL.control0 : USB_PROTOCOL.control1, `control ${which} interface`);
   const link = new ControlLink(pipe);
   try {

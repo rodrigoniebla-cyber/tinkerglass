@@ -36,7 +36,8 @@ function status(p: Partial<TgdStatus> = {}, running = true, healthy = true): Tgd
     build: { current: "10.00.67.17", installed: "10.00.67.17" }, last_boot: null, last_crash: null,
     session: running ? { running: true, info: `mode=start tgd=100 ui=200 started=${Date.now() - 40000} healthy=${healthy ? 1 : 0}`, health: "pid=200 loaded=4 expected=4 frames=310 t=30" }
       : { running: false, info: null, health: null },
-    stock_ui: running ? "stopped" : "running", vendor_ro: true, ram: false, tree: null, ...p,
+    stock_ui: running ? "stopped" : "running", vendor_ro: true, ram: false, tree: null,
+    battery: { soc: 82, charging: true, temp_c10: 275 }, ...p,
   };
 }
 
@@ -91,6 +92,7 @@ export async function demo(name: string) {
       break;
     }
     case "overview": connect(); app.status = status(); app.screen = "overview"; break;
+    case "lost": connect(); app.status = status(); app.screen = "overview"; app.lost = true; break;
     case "try": connect(); app.status = status({ ram: true }); app.screen = "overview"; break;
     case "boot-on": connect(); app.status = status({ armed: true, boot_trigger: true, last_boot: "2026-11-23T08:12:40.000Z ok" }); app.screen = "overview"; break;
     case "boot-paused": connect(); app.status = status({ armed: true, attempts: 2, last_boot: "2026-11-23T08:12:40.000Z failed: boot start paused until `tg arm`" }, false); app.screen = "overview"; break;

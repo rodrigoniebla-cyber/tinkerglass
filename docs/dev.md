@@ -63,7 +63,7 @@ old top-level names (`tg build`, `tg push`, …) still work but are no longer li
 | Command | Does |
 |---|---|
 | `./tg dev build [--only=a,b] [--experimental]` | compile everything, write `out/tinkerglass-<version>.zip` (regenerates `device/sdk/tg_contract.h` from `contract/` first) |
-| `./tg web [--bundle=zip] [--build] [--base=/x]` | start the app with the working tree's bundle (or build the static site) |
+| `./tg web [--bundle=zip] [--build] [--base=/x] [--experimental]` | start the app with the working tree's bundle (or build the static site); `--experimental` puts experimental mods into that bundle (Developer mode still has to be on in the app to see them) |
 | `./tg web --pr=<n>` | serve the site CI built for pull request n on `localhost:2xxxx` (its own origin) |
 | `./tg adb [--scan]` | enable ADB over USB (only the firmware's known command; `--scan` also tries unknown ones); SELinux stays as it is |
 | `./tg status` / `./tg doctor` | what is installed and running / read-only checks of this machine's tools and the goggles |
@@ -72,6 +72,8 @@ old top-level names (`tg build`, `tg push`, …) still work but are no longer li
 | `./tg install [--mods=a,b] [--boot-start] [--pr=<n>] [--permissive] [--replace-natartos]` | real install on `/vendor`; `--replace-natartos`: the one-time migration from natartos (removes it and its leftovers; the web app always does it) |
 | `./tg start [--full] [--permissive]` / `./tg stop` | session control (exactly as at boot); `start` reloads a running session's UI (`--full`: stop and start anew) |
 | `./tg dev open <entry\|mod> [--args="..."] [--snap=ui.png]` | start a mod's app as a tap in the goggles' menu does (core.menu's launch request: the UI's SELinux domain, so e.g. PC Display gets the hub) |
+| `./tg reboot` | reboot the goggles: the running session stops its hub, link and apps and sets `sys.powerctl reboot` (refused to the ADB shell). The mods come back as they were, without a RAM try. The web app asks the same session over the control link (`power`) |
+| `./tg shutdown` | switch the goggles off as the power button does: the running session stops its hub, link and apps and asks DJI's SysMode for level 6, which tells the power MCU. Never a kernel power-off (`sys.powerctl shutdown`): the MCU then ignores the button until a 30 s press |
 | `./tg boot on\|off\|never` | start at power-on: `on` plants the `/cache` trigger (also re-arms after boot start paused itself, see safety.md), `off` removes it (sessions only when started), `never` is the kill switch: no session at all, at power-on or by hand (a running one stops), until `on` or `off` |
 | `./tg dev usb [on\|off\|switch]` | the tinkerglass USB mode: `on`/`off` is the setting for boot start; `switch` enters the mode now without a boot start (until the goggles restart; ADB drops for a few seconds and comes back; a session started from the shell is started again). `tg install`, `tg start` and `tg boot on` do it too (`tg dev usb off` turns the mode off) |
 | `./tg rollback` | swap back to the previous version |
@@ -105,17 +107,17 @@ old top-level names (`tg build`, `tg push`, …) still work but are no longer li
   tinkerglass-org/tinkerglass` shows the commit and workflow run that built it (no signing keys involved).
   The one zip is the device bundle (`tg install --bundle=<zip>`) plus the built web app, a dependency-free local
   server and a README (`node serve.mjs`, then open `http://localhost:5199/app/`): [host/release](../host/release).
-- Production site: [pages.yml](../.github/workflows/pages.yml) deploys on every release tag (the only
-  entries in the Deployments list), enabled with the repository
-  variable `PAGES_ENABLED=true`; `PAGES_BASE` is `/tinkerglass` for a project page or empty for a
-  custom domain.
-- PR previews: `./tg web --pr=<n>` always works (local, CI's `site` artifact). Optional hosted
-  previews on Cloudflare Pages: [preview.yml](../.github/workflows/preview.yml) deploys every
-  successful PR build to `https://pr-<n>.<project>.pages.dev/app/` (one origin per PR) and keeps
-  one comment on the PR up to date. It is off until the variable `CF_PAGES_PROJECT` and the
-  secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` exist (setup steps in the workflow
-  header); deleting the variable turns it off, and nothing else depends on it. It only uploads
-  the static site CI built, also for forks, and never runs PR code with the secrets. CI
+- Production site: [site.yml](../.github/workflows/site.yml) deploys on every release tag to
+  Cloudflare Workers (static assets only, [host/web/wrangler.jsonc](../host/web/wrangler.jsonc)): worker
+  `tinkerglass` at `https://tinkerglass.org/`. It needs the secrets `CLOUDFLARE_API_TOKEN` and
+  `CLOUDFLARE_ACCOUNT_ID` and skips with a notice without them.
+- PR previews: `./tg web --pr=<n>` always works (local, CI's `site` artifact). Hosted previews
+  on Cloudflare Workers: [preview.yml](../.github/workflows/preview.yml) deploys every
+  successful PR build with `wrangler preview` to the worker `tinkerglass-previews`, at
+  `https://pr-<n>.pr-previews.tinkerglass.org/app/` (one origin per PR), and keeps one comment
+  on the PR up to date. It needs the same two secrets (setup steps in the workflow header), and
+  nothing else depends on it. It only uploads the static site CI built, also for forks, and
+  never runs PR code with the secrets. CI
   artifacts are kept 14 days.
 
 ## The web app offline and as an installed app
@@ -134,8 +136,10 @@ deploy. Every build is a new version (also a rebuild of the same commit: the bun
 when it was built).
 
 Updates: after a deploy, the next visit still runs the cached version and fetches the new one
-in the background (open pages check every 30 minutes too). When it is complete, a notice says
-"A new version of tinkerglass is ready" with **Reload**. Nothing switches by itself: Reload is
+in the background (open pages check every 30 minutes too). If it is complete within 10 seconds of
+the page opening and nothing is connected or running, the page switches and reloads by itself.
+Otherwise a notice says "A new version of tinkerglass is ready" with **Reload**. Then nothing
+switches by itself: Reload is
 disabled while an operation runs (install, start, upload, …) and waits while another tab of
 the site is busy; "Later" hides the notice. Closing every tab of the site also switches, at the
 next visit. Reloading drops the USB connection; Connect again afterwards (the permission is
@@ -148,7 +152,7 @@ Where the service worker runs:
 |---|---|
 | `./tg web` (vite dev) | none; it also removes one left on `localhost:5173` from a static build |
 | `./tg web --build`, the production site, releases | yes |
-| PR previews (Cloudflare) and `./tg web --pr=<n>` | yes, as in production. Each has an origin of its own (`pr-<n>.….pages.dev`, `localhost:2xxxx`), so its caches, its installed app, the USB permission and the ADB key never mix with production's. An installed preview is named "tinkerglass preview #n (unchecked code)", with an icon in the warning colour. Running `tg web --pr=<n>` again after a new push shows the update notice like production |
+| PR previews (Cloudflare) and `./tg web --pr=<n>` | yes, as in production. Each has an origin of its own (`pr-<n>.pr-previews.tinkerglass.org`, `localhost:2xxxx`), so its caches, its installed app, the USB permission and the ADB key never mix with production's. An installed preview is named "tinkerglass preview #n (unchecked code)", with an icon in the warning colour. Running `tg web --pr=<n>` again after a new push shows the update notice like production |
 
 The manifest and the icons are generated at build time
 ([pwa.ts](../host/web/src/lib/pwa.ts), prerendered endpoints): its URLs are relative, so they

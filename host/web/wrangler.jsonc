@@ -1,0 +1,20 @@
+// Cloudflare Workers, static assets only (no main): the site that `./tg web --build` builds
+// into ./build (CI downloads its site artifact there). Wrangler runs in this folder.
+// Production: worker "tinkerglass" (site.yml, `wrangler deploy`) on tinkerglass.org.
+// PR previews: worker "tinkerglass-previews" (preview.yml, `wrangler preview --worker-name`) at
+// pr-<n>.pr-previews.tinkerglass.org; that custom domain is preview-only (previews_enabled: true,
+// enabled: false), so the bare pr-previews.tinkerglass.org serves nothing.
+// Custom domains are set in the Cloudflare dashboard. Needs Wrangler >= 4.135.0 (`wrangler preview`).
+{
+  "name": "tinkerglass",
+  "compatibility_date": "2026-12-03",
+  "assets": { "directory": "./build" },
+  // no *.workers.dev addresses: each site has exactly one origin (its USB permission and stored
+  // ADB key never mix with another's). workers_dev is production's; preview_urls covers Version
+  // URLs and the workers.dev Preview URLs (<preview>-<worker>.<account>.workers.dev). Previews on
+  // the custom domain do not depend on either.
+  "workers_dev": false,
+  "preview_urls": false,
+  // required by `wrangler preview`
+  "previews": {}
+}

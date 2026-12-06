@@ -16,6 +16,8 @@ export interface Report {
   status: TgdStatus | null;
   /** every log the platform keeps, whole, every level; rotated copies included */
   logs: Record<string, string>;
+  /** the host's own log (the browser's USB/ADB steps), when the caller has one; no serial numbers */
+  host?: string[];
   /** the boot domain's SELinux denials since the goggles started; null: not readable */
   denials: string[] | null;
 }
@@ -23,7 +25,7 @@ export interface Report {
 /** Both rotations of tinkerglass.log (tgd caps each at the contract's log_bytes, so "all" fits). */
 const ALL_LINES = Math.ceil((2 * device.limits.log_bytes) / 40);
 
-export async function collectReport(dev: Device, o: { client: string; firmware: string | null; status: TgdStatus | null }): Promise<Report> {
+export async function collectReport(dev: Device, o: { client: string; firmware: string | null; status: TgdStatus | null; host?: string[] }): Promise<Report> {
   const logs: Record<string, string> = { "tinkerglass.log": await log(dev, ALL_LINES).catch((e) => `(unreadable: ${e})`) };
   const bridge = devPath("run", "pcdisplay/bridge.log");
   for (const p of [`${bridge}.1`, bridge]) {
@@ -42,6 +44,7 @@ export async function collectReport(dev: Device, o: { client: string; firmware: 
     selinux: await selinuxMode(dev).catch(() => "unknown"),
     status: o.status,
     logs,
+    host: o.host,
     denials: await bootDenials(dev, firmwareInfo(o.firmware), device.init.session_domain, 0).catch(() => null),
   };
 }
