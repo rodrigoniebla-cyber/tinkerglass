@@ -40,5 +40,4 @@ test("every log line of every level, both rotations, and the bridge's logs", asy
   assert.equal(r.logs["pcdisplay/bridge.log"], "1 bridge now\n");
   assert.equal(r.logs["pcdisplay/bridge.log.1"], "1 bridge before\n");
   assert.deepEqual(r.host, host, "the browser's own log travels with the report, whole");
-  assert.deepEqual(r.denials, []);
 });

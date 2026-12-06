@@ -157,12 +157,6 @@ static void read_trim(const char *dir, const char *name, char *out, size_t n) {
 static int cmd_status(void) {
     char p[TGC_PATH_MAX], buf[512], cur[128];
     int first = 1;
-    /* Under SELinux enforcing the ADB root shell may not even look into
-     * /data/vendor: say so instead of reporting an empty state. */
-    P(p, TG_PATH_DATA_ROOT);
-    if (access(p, X_OK) < 0 && errno == EACCES)
-        return tgd_fail("cannot read %s (permission denied): SELinux is enforcing for this shell; "
-                        "the app and tg switch it to permissive for their session", TG_PATH_DATA_ROOT);
     printf("{\"ok\":true");
     first = 0;
     kv_str("tgd", TG_BUILD_VERSION, &first);
@@ -213,8 +207,7 @@ static int cmd_status(void) {
 
     P(p, TG_PATH_BOOT_RC);
     printf(",\"boot_start_installed\":%s", tgc_exists(p) ? "true" : "false");
-    /* null: not readable from this domain (the ADB shell under enforcing) */
-    printf(",\"boot_trigger\":%s", !boot_trigger_readable() ? "null" : boot_trigger_present() ? "true" : "false");
+    printf(",\"boot_trigger\":%s", boot_trigger_present() ? "true" : "false");
     PJ(p, TG_PATH_STATE, TG_FILE_ARMED);
     printf(",\"armed\":%s", tgc_exists(p) ? "true" : "false");
     PJ(p, TG_PATH_STATE, TG_FILE_DISABLED);

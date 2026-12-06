@@ -129,7 +129,7 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     return { alreadyEnabled: true, firmware: firmwareInfo(null), deviceName: d.productName };
   }
 
-  const probe = enablePlan(firmware.unknown.adb_cmd_id, []);
+  const probe = enablePlan(firmware.adb_cmd_id, []);
   let live: Pipe | undefined;
   let fwVersion: string | undefined;
   let claimed = 0;
@@ -158,7 +158,7 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     throw new Error("stopped before enabling ADB");
   }
 
-  const plan = enablePlan(fw.adbCmdId, opts.allowScan ? firmware.unknown.scan_cmd_ids : []);
+  const plan = enablePlan(fw.adbCmdId, opts.allowScan ? firmware.scan_cmd_ids : []);
   log(`enabling ADB (cmd_id 0x${fw.adbCmdId.toString(16)})…`);
   let cmdId = await sendUntilGone(usb, d, live, [plan.enable], 5000);
   if (cmdId === null && opts.allowScan && plan.candidates.length) {

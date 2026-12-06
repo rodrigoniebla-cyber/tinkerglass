@@ -2,6 +2,8 @@
 // WebUSB + ya-webadb in the browser (host/web) and the adb binary in Node
 // (host/cli). Everything above this file is transport-independent.
 
+import type { FirmwareInfo } from "./contract.ts";
+
 export interface ShellResult {
   out: string;
   code: number;
@@ -14,6 +16,9 @@ export interface Device {
   sh(cmd: string): Promise<ShellResult>;
   push(path: string, data: Uint8Array, mode?: number): Promise<void>;
   pull(path: string): Promise<Uint8Array>;
+  /** Recorded by selinux.ts `connected`; `permissive` absent (never connected) counts as true. */
+  firmware?: FirmwareInfo;
+  permissive?: boolean;
   /** Re-open after the goggles re-enumerated (stopping the UI can do that). */
   reconnect?(): Promise<void>;
 }

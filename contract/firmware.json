@@ -1,20 +1,29 @@
 {
-  "$comment": "Firmware support matrix. Keys are the formal versions the goggles report in the DUML handshake. Values come from a live device, never from a dump.",
+  "$comment": "Firmware support matrix. The values at the top are used on every firmware, known or not. Keys under firmware are the formal versions the goggles report in the DUML handshake; an entry holds only what was verified on that version on a live device, never from a dump. untested: reported working elsewhere (ADB root only), build unknown. A firmware without an entry gets no boot start.",
   "latest": "01.00.1600",
+  "$comment_selinux": "Physical addresses of the kernel's selinux_state, all tried on any firmware: the enforce byte (address + selinux_enforce_offset) is written only where the 32-bit word is one of selinux_signature (initialized, enforcing or permissive), so a wrong address writes nothing and one found on a new kernel is simply added.",
+  "selinux_state": ["0x17b6648", "0x17e6888"],
+  "selinux_enforce_offset": 1,
+  "selinux_signature": ["0x01000100", "0x01000000"],
+  "$comment_adb": "adb_cmd_id: the DUML command that enables ADB; scan_cmd_ids: what the host tries next when it does not (Developer mode).",
+  "adb_cmd_id": 100,
+  "scan_cmd_ids": [100, 101, 102, 99, 103, 96, 97, 98, 104, 105, 106, 107, 108, 109, 110, 111],
   "firmware": {
     "01.00.1600": {
       "status": "supported",
       "build": "10.00.67.17",
-      "adb_cmd_id": 100,
-      "selinux_state": ["0x17b6648", "0x17e6888"],
-      "selinux_enforce_offset": 1,
       "boot_start": true,
       "boot_start_note": "init never reads an rc from writable storage, but upgrade_test's saved-command hook runs a fixed line from /cache/upgrade_test on every normal boot; that line sets ctl.loadrc, which makes init parse /vendor/tinkerglass/boot.rc in RAM. Boot start stays off until `tg boot on`."
+    },
+    "01.00.1500": {
+      "status": "untested",
+      "boot_start": false,
+      "boot_start_note": "the boot hook is verified on 01.00.1600 only"
+    },
+    "01.00.0900": {
+      "status": "untested",
+      "boot_start": false,
+      "boot_start_note": "the boot hook is verified on 01.00.1600 only"
     }
-  },
-  "unknown": {
-    "boot_start": false,
-    "adb_cmd_id": 100,
-    "scan_cmd_ids": [100, 101, 102, 99, 103, 96, 97, 98, 104, 105, 106, 107, 108, 109, 110, 111]
   }
 }

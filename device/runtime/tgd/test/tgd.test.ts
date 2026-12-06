@@ -4,12 +4,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
-import { buildHostTgd, FAKE_HUB, FAKE_LINK, fakeEnv, makeFakeRoot } from "./hostbuild.ts";
+import { buildHostTgd, FAKE_HUB, FAKE_LINK, fakeEnv, fakeMem, makeFakeRoot, MEM_A, MEM_B } from "./hostbuild.ts";
 
 const { after, before, describe, test } = linuxC;
 
@@ -109,6 +109,14 @@ const triggerFiles = (r: Root) => ({
   block: read(r, `${CACHE}/UP_INFO_BLK_UP_TEST_SAVED_CMD`),
 });
 const triggerPresent = (r: Root) => tgd(r, "status").boot_trigger === true;
+
+function memWord(r: Root, at: number): number {
+  const fd = openSync(join(r.dir, "dev/mem"), "r");
+  const b = Buffer.alloc(4);
+  readSync(fd, b, 0, 4, at);
+  closeSync(fd);
+  return b.readUInt32LE();
+}
 
 // ---- install transaction -------------------------------------------------------
 
@@ -219,6 +227,9 @@ describe("commit", () => {
     assert.equal(tgd(r, "usb", "on").enabled, true);
     mkdirSync(join(r.dir, "props"), { recursive: true });
     writeFileSync(join(r.dir, "props/sys.usb.state"), "tinkerglass");
+    const udc = join(r.dir, "sys/kernel/config/usb_gadget/g1/UDC");
+    mkdirSync(dirname(udc), { recursive: true });
+    writeFileSync(udc, "musb-hdrc.0\n");
     const on = tgd(r, "usb", "switch");
     assert.deepEqual([on.ok, on.switching, on.active], [true, false, true]);
   });
@@ -542,6 +553,64 @@ describe("boot", () => {
     }
     assert.equal(read(r, "data/vendor/tinkerglass/state/attempts").trim(), "0");
     assert.match(read(r, "data/vendor/tinkerglass/state/last_boot"), /shut down before the stable period/);
+  });
+
+  test("a boot past every gate makes SELinux permissive: one byte, at the address with the signature", async () => {
+    const r = makeRoot();
+    installArmed(r);
+    fakeMem(r.dir, { [MEM_A]: 0x12345678, [MEM_B]: 0x01000100 });
+    const c = session(r, "boot");
+    try {
+      await until(() => read(r, "ui.log").includes("start"));
+    } finally {
+      tgd(r, "stop");
+      await exited(c);
+    }
+    assert.equal(memWord(r, MEM_B), 0x01000000, "the enforce byte (offset 1) cleared");
+    assert.equal(memWord(r, MEM_A), 0x12345678, "no signature: never written");
+    const log = read(r, "data/vendor/tinkerglass/log/tinkerglass.log");
+    assert.match(log, /boot: SELinux permissive \(selinux_state at 0x17e6888\)/);
+    assert.ok(log.indexOf("SELinux permissive") < log.indexOf("starting dji_glasses"), "before the modded session");
+  });
+
+  test("a failed switch (no address with the signature, no /dev/mem): no session, stock UI, not an attempt", async () => {
+    for (const [mem, why] of [[true, /no known selinux_state address matched/], [false, /cannot open \/dev\/mem/]] as const) {
+      const r = makeRoot();
+      installArmed(r);
+      if (mem) fakeMem(r.dir, { [MEM_A]: 0x01000101, [MEM_B]: 0 });
+      else rmSync(join(r.dir, "dev/mem"));
+      assert.equal(await exited(session(r, "boot")), 0);
+      if (mem) assert.deepEqual([memWord(r, MEM_A), memWord(r, MEM_B)], [0x01000101, 0], "nothing written");
+      assert.equal(read(r, "ui.log"), "", "no modded UI");
+      assert.doesNotMatch(ctl(r), /ctl\.stop dji_glasses/, "the stock UI was never stopped");
+      assert.equal(read(r, "data/vendor/tinkerglass/state/attempts").trim(), "0");
+      assert.match(read(r, "data/vendor/tinkerglass/state/last_boot"), /skipped: SELinux switch failed/);
+      assert.equal(triggerPresent(r), true, "the next boot tries again");
+      const log = read(r, "data/vendor/tinkerglass/log/tinkerglass.log");
+      assert.match(log, why);
+      assert.match(log, /boot: SELinux switch failed, stock UI/);
+    }
+  });
+
+  test("a bypassed, skipped or manual start never writes kernel memory", async () => {
+    const r = makeRoot();
+    installArmed(r);
+    fakeMem(r.dir, { [MEM_B]: 0x01000100 });
+    r.env.TG_TEST_KEY_HELD = "158";
+    await exited(session(r, "boot"));
+    delete r.env.TG_TEST_KEY_HELD;
+    writeFileSync(join(r.dir, "sys/devices/platform/soc/soc:bootmode/bootmode"), "1\n");   // a charger boot
+    await exited(session(r, "boot"));
+    writeFileSync(join(r.dir, "sys/devices/platform/soc/soc:bootmode/bootmode"), "0\n");
+    const c = session(r, "start");
+    try {
+      await until(() => read(r, "ui.log").includes("start"));
+    } finally {
+      tgd(r, "stop");
+      await exited(c);
+    }
+    assert.equal(memWord(r, MEM_B), 0x01000100, "still enforcing");
+    assert.doesNotMatch(read(r, "data/vendor/tinkerglass/log/tinkerglass.log"), /SELinux/);
   });
 
   test("bypass key held: stock UI untouched", async () => {

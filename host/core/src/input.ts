@@ -1,7 +1,6 @@
 // Buttons, from the host: evdev events written with toybox `sendevent` into the
 // same input devices the hardware buttons use (contract `keys`). For UI work by
-// hand (web remote) and by agents (`tg dev key`). Needs the session's permissive
-// SELinux: the ADB shell may not open /dev/input while enforcing.
+// hand (web remote) and by agents (`tg dev key`).
 import { device } from "./contract.ts";
 import { shOk, type Device } from "./device.ts";
 

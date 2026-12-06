@@ -1,9 +1,7 @@
-// SELinux mode for install/dev sessions. `setenforce 0` is not allowed on the
-// goggles; toolya's method writes the enforce byte of the kernel's
-// selinux_state through busybox devmem, only at addresses from the firmware
-// matrix and only when the word there has the expected signature. RAM only:
-// a reboot returns to enforcing. Normal boots never need this.
-import type { FirmwareInfo } from "./contract.ts";
+// SELinux for host connections: goggles that booted stock are made permissive once, when the ADB
+// connection opens (docs/safety.md, I8). `setenforce 0` is not allowed there; toolya's method
+// writes the enforce byte of the kernel's selinux_state through busybox devmem.
+import { firmware, firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "./contract.ts";
 import type { Device } from "./device.ts";
 
 export type SelinuxMode = "Enforcing" | "Permissive" | "unknown";
@@ -23,21 +21,31 @@ export async function selinuxMode(dev: Device): Promise<SelinuxMode> {
   return denied ? "Enforcing" : "unknown";
 }
 
-export function devmemScript(fw: FirmwareInfo, byte: "0x00" | "0x01"): string {
+export function devmemScript(fw: FirmwareInfo): string {
   const addrs = fw.selinuxState.join(" ");
   return `for A in ${addrs}; do V=$(busybox devmem $A 32 2>/dev/null) || continue; ` +
-    `case "$V" in 0x01000100|0x01000000) busybox devmem $(printf 0x%X $((A+${fw.selinuxEnforceOffset}))) 8 ${byte}; break;; esac; done`;
+    `case "$V" in ${firmware.selinux_signature.join("|")}) busybox devmem $(printf 0x%X $((A+${fw.selinuxEnforceOffset}))) 8 0x00; break;; esac; done`;
 }
 
-/** Make the session permissive; returns true when it had to change it. */
-export async function ensurePermissive(dev: Device, fw: FirmwareInfo, log?: (s: string) => void): Promise<boolean> {
-  const mode = await selinuxMode(dev);
-  if (mode === "Permissive") return false;
-  log?.("SELinux is enforcing; switching to permissive for this session (resets on reboot)…");
-  await dev.sh(devmemScript(fw, "0x00"));
-  if ((await settled(dev, "Permissive")) !== "Permissive")
-    throw new Error("could not make SELinux permissive (no known selinux_state address matched this kernel build)");
-  return true;
+/** The one sentence for goggles that stayed enforcing: the warning when they connect and the
+ *  error of every operation that needs permissive. */
+export const stayedEnforcing = (fw: FirmwareInfo | undefined) =>
+  `SELinux stays enforcing: firmware ${fw?.version ?? "unknown"} has no known selinux_state address; ` +
+  "status, logs and the shell work, installing and starting the mods don't";
+
+/** Once per ADB connection: records the firmware and makes SELinux permissive until the next
+ *  reboot; `dev.permissive` is false when the switch did not take. */
+export async function connected(dev: Device): Promise<void> {
+  dev.firmware = firmwareInfo(firmwareFromBuild((await dev.sh("getprop ro.dji.build.version")).out.trim()));
+  if ((await selinuxMode(dev)) === "Permissive") { dev.permissive = true; return; }
+  await dev.sh(devmemScript(dev.firmware));
+  dev.permissive = (await settled(dev, "Permissive")) === "Permissive";
+}
+
+/** Refuses on goggles that stayed enforcing (`su` may not `runcon` into the session's domain,
+ *  remount /vendor or write /cache). */
+export function requirePermissive(dev: Device): void {
+  if (dev.permissive === false) throw new Error(stayedEnforcing(dev.firmware));
 }
 
 /** The mode after a switch. Right after it the shell's answers can get lost for a few seconds
@@ -51,69 +59,4 @@ async function settled(dev: Device, want: SelinuxMode): Promise<SelinuxMode> {
     await new Promise((r) => setTimeout(r, 200));
   }
   return mode;
-}
-
-/** Back to enforcing, as after a boot. Status, logs, screenshots, key presses and session
- * starts still work from the ADB shell (our data tree is system_data_file); installs switch to
- * permissive themselves (remount, labels). */
-export async function ensureEnforcing(dev: Device, fw: FirmwareInfo, log?: (s: string) => void): Promise<void> {
-  if ((await selinuxMode(dev)) === "Enforcing") return;
-  log?.("switching SELinux back to enforcing (as after a boot)…");
-  await dev.sh(devmemScript(fw, "0x01"));
-  if ((await settled(dev, "Enforcing")) !== "Enforcing") throw new Error("could not switch SELinux back to enforcing");
-}
-
-/** Prints the goggles' seconds since boot. Under enforcing the ADB shell (`su`) may not read
- * /proc/uptime; then the start time of the shell's own `cut` (/proc/self/stat field 22, in
- * USER_HZ = 100 ticks since boot) stands in for it: "T <ticks>". Parse with `parseUptime`. */
-export const UPTIME_SH = `cat /proc/uptime 2>/dev/null || echo "T $(cut -d' ' -f22 /proc/self/stat 2>/dev/null)"`;
-
-/** Seconds since boot from `UPTIME_SH`'s output, NaN when there is none. */
-export function parseUptime(out: string): number {
-  const t = /^T\s+(\d+)/m.exec(out);
-  if (t) return Number(t[1]) / 100;
-  const u = /^\s*(\d+(?:\.\d+)?)\s/m.exec(out + " ");
-  return u ? parseFloat(u[1]) : NaN;
-}
-
-/** Seconds since boot on the goggles (for `bootDenials`); 0 when unknown. */
-export async function uptime(dev: Device): Promise<number> {
-  const r = await dev.sh(UPTIME_SH);
-  return parseUptime(r.out) || 0;
-}
-
-/** Denials of the boot domain since uptime `sinceS`: refused calls when the kernel is
- * enforcing, calls it would refuse at boot when it is permissive (logged with permissive=1).
- * One entry per distinct process, permission, target type, class (and ioctl). */
-export async function bootDenials(dev: Device, fw: FirmwareInfo, domain: string, sinceS: number): Promise<string[]> {
-  return parseDenials(await kernelLog(dev, fw, `grep 'avc: *denied' | grep 'scontext=${domain} '`), sinceS);
-}
-
-/** The kernel log through `filter`. The ADB shell may not read it under enforcing (klogctl
- * denied), so then it opens a short permissive window and restores the mode.
- * Throws when it can't be read at all: an empty answer must mean "no lines", never "no access". */
-export async function kernelLog(dev: Device, fw: FirmwareInfo, filter: string): Promise<string> {
-  const cmd = `dmesg >/dev/null 2>&1 || echo TG_KLOG_DENIED; dmesg 2>/dev/null | ${filter}`;
-  let r = await dev.sh(cmd);
-  if (!r.out.includes("TG_KLOG_DENIED")) return r.out;
-  if (!(await ensurePermissive(dev, fw).catch(() => false))) throw new Error("the kernel log is not readable");
-  try { r = await dev.sh(cmd); } finally { await ensureEnforcing(dev, fw); }
-  if (r.out.includes("TG_KLOG_DENIED")) throw new Error("the kernel log is not readable");
-  return r.out;
-}
-
-export function parseDenials(text: string, sinceS: number): string[] {
-  const seen = new Set<string>();
-  for (const line of text.split("\n")) {
-    const t = /\[\s*(\d+\.\d+)\]/.exec(line);
-    if (!t || parseFloat(t[1]) < sinceS) continue;
-    const perm = /denied\s+\{([^}]*)\}/.exec(line)?.[1].trim();
-    const comm = /comm="([^"]*)"/.exec(line)?.[1];
-    const tctx = /tcontext=u:object_r:([a-z0-9_]+)/.exec(line)?.[1] ?? /tcontext=(\S+)/.exec(line)?.[1];
-    const tclass = /tclass=(\S+)/.exec(line)?.[1];
-    const ioctl = /ioctlcmd=(0x[0-9a-f]+)/.exec(line)?.[1];
-    if (!perm || !comm) continue;
-    seen.add(`${comm}: ${perm} ${tctx ?? "?"}:${tclass ?? "?"}${ioctl ? ` ioctl ${ioctl}` : ""}`);
-  }
-  return [...seen].sort();
 }

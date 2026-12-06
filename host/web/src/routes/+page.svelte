@@ -1,6 +1,7 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import Icon, { type IconName } from "#web/components/Icon.svelte";
+  import { DISCORD_URL, REPO_URL } from "#web/site.ts";
   import firmware from "../../../../contract/firmware.json";
 
   const features: { icon: IconName; title: string; text: string }[] = [
@@ -34,7 +35,8 @@
         <a class="btn primary big" href={resolve("/app")}><Icon name="plug" /> Open the app</a>
         <a class="btn big" href={resolve("/mods")}>See the mods</a>
       </div>
-      <p class="small muted">Works in Chrome or Edge on a computer, and Chrome on Android.</p>
+      <p class="small muted">Works in Chrome or Edge on a computer, and Chrome on Android. Free and
+        <a href={REPO_URL}>open source</a>.</p>
     </div>
     <div class="art" aria-hidden="true">
       <svg viewBox="0 0 360 260" width="100%">
@@ -97,6 +99,20 @@
 </section>
 
 <section class="wrap block">
+  <div class="card community">
+    <div>
+      <h2>Join the community</h2>
+      <p class="muted">Questions, ideas for the next mod, or something you built: talk to the people who make
+        tinkerglass and use it. Found a bug? Open an issue on GitHub.</p>
+    </div>
+    <div class="row cta">
+      <a class="btn primary big" href={DISCORD_URL}><Icon name="discord" /> Join the Discord</a>
+      <a class="btn big" href={REPO_URL}><Icon name="github" /> GitHub</a>
+    </div>
+  </div>
+</section>
+
+<section class="wrap block">
   <div class="card need">
     <h3>What you need</h3>
     <ul>
@@ -152,6 +168,12 @@
   .steps h3 { margin-bottom: 4px; }
   .safe { display: flex; gap: 14px; align-items: flex-start; }
   .safe h3 { margin-bottom: 2px; }
+  /* the community band: the hero's glow and grid in small, so the page ends where it began */
+  .community { position: relative; overflow: hidden; display: flex; flex-wrap: wrap; gap: 20px 32px; align-items: center; justify-content: space-between;
+    padding: 28px 32px; border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: radial-gradient(60% 120% at 100% 0%, var(--hero-glow), transparent 70%), radial-gradient(50% 120% at 0% 100%, var(--hero-glow-2), transparent 70%), var(--surface); }
+  .community > div:first-child { flex: 1 1 380px; display: grid; gap: 8px; }
+  .community p { max-width: 60ch; }
   ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
   .fine { padding-top: 8px; }
   @media (max-width: 800px) {
@@ -159,5 +181,6 @@
     .art { order: -1; }
     .art svg { max-width: 210px; }
     .block { padding-top: 40px; }
+    .community { padding: 22px 20px; }
   }
 </style>

@@ -69,15 +69,10 @@
 <div class="card dev">
   <div class="row between">
     <h3><Icon name="terminal" size={18} /> Developer</h3>
-    <span class="small muted mono">SELinux {app.selinux ?? "?"} · tgd {app.status?.tgd} · {app.dev?.label}{app.status?.ram ? " · RAM try" : ""}</span>
+    <span class="small muted mono">tgd {app.status?.tgd} · {app.dev?.label}{app.status?.ram ? " · RAM try" : ""}</span>
   </div>
   <p class="small muted">Installs go to <code>/vendor/tinkerglass</code> (a try: a RAM overlay over it), settings and data to
-    <code>/data/vendor/tinkerglass</code>. Sessions run in the stock UI's SELinux domain, enforcing, as after a boot.</p>
-
-  <label class="check small">
-    <input type="checkbox" id="dev-permissive" checked={app.permissive} onchange={(e) => app.setPermissive(e.currentTarget.checked)} />
-    Leave SELinux permissive after installs and starts (nothing is refused, denials are only listed in the log). Off: the mods run exactly as after a boot, and the log lists what SELinux refused.
-  </label>
+    <code>/data/vendor/tinkerglass</code>. Sessions run in the stock UI's SELinux domain, permissive (connecting switches goggles that booted stock).</p>
 
   <label class="check small">
     <input type="checkbox" id="dev-scan" checked={scan} onchange={(e) => setScan(e.currentTarget.checked)} />
@@ -143,8 +138,7 @@
         <div><button class="danger" onclick={() => (rootOk = true)}>I understand the risk</button></div>
       </div>
     {:else}
-      <p class="small muted">Runs as root in the ADB shell's SELinux domain: under enforcing some files and
-        processes stay out of reach. <code>exit</code> ends it.</p>
+      <p class="small muted">Runs as root in the ADB shell's SELinux domain. <code>exit</code> ends it.</p>
       <div class="term" bind:this={termEl}></div>
       {#if !term || ended}<div><button class="danger" onclick={openTerminal}><Icon name="terminal" size={18} /> {ended ? "Open a new root terminal" : "Open root terminal"}</button></div>{/if}
     {/if}

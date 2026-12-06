@@ -21,6 +21,7 @@ export interface ConfigField {
   step?: number;
   unit?: string;          // int: shown after the value, e.g. "%"
   live?: boolean;         // the mod picks up a change by itself: saving needs no UI reload
+  secret?: boolean;       // string: a password; tg config and the app's form hide it
   help?: string;
 }
 
@@ -35,14 +36,13 @@ export interface DataSlot {
 export interface BuildUnit {
   src: string[];          // globs relative to the mod directory
   libs?: string[];        // -l<lib>
-  staticlibs?: string[];  // prebuilt static archives (.a) relative to the mod directory; linked without DT_NEEDED
   cflags?: string[];
   include?: string[];     // -I directories relative to the mod directory
-  use?: ("ui" | "nanopb")[];   // SDK libraries compiled in (device/lib/<name>)
+  use?: ("ui" | "nanopb" | "usbvideo")[];   // SDK libraries compiled in (device/lib/<name>)
 }
 
 /** SDK libraries a program can use (device/lib/<name>). */
-export const SDK_LIBS = ["ui", "nanopb"] as const;
+export const SDK_LIBS = ["ui", "nanopb", "usbvideo"] as const;
 
 export interface Manifest {
   schema: 2;
@@ -99,6 +99,7 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
     const TEXT = /^[^\t\r\n|]{1,60}$/;
     if (typeof f.label !== "string" || !TEXT.test(f.label)) fail(`config ${k}: bad label`);
     if (f.live !== undefined && typeof f.live !== "boolean") fail(`config ${k}: live must be true or false`);
+    if (f.secret !== undefined && (typeof f.secret !== "boolean" || f.type !== "string")) fail(`config ${k}: secret must be true or false, on a string`);
     if (f.type === "enum") {
       if (!Array.isArray(f.options) || f.options.length < 2 || f.options.length > 12) fail(`config ${k}: 2 to 12 options`);
       for (const o of f.options!) if (!TEXT.test(o) || o !== o.trim()) fail(`config ${k}: bad option ${JSON.stringify(o)}`);

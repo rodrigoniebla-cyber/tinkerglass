@@ -12,6 +12,7 @@
   import Working from "./Working.svelte";
   import type { Manifest } from "#core/manifest.ts";
   import { formatKb, sdCard, type SystemInfo } from "#core/sysinfo.ts";
+  import { IS_DEV } from "#web/site.ts";
 
   const s = $derived(app.status);
   // lost: the page has no connection (what `s` says is the last sighting); the goggles keep going
@@ -38,8 +39,7 @@
   const fwOk = $derived(app.fw?.status === "supported");
 
   const without = (id: string) => app.install(installedMods.map((m) => m.id).filter((x) => x !== id), { ram: false });
-  // a full install of the installed mods (a new version, switched as a whole: no half-updated mix)
-  const update = () => app.install(app.update?.selection ?? app.selection(), { ram: false });
+  const update = (ram: boolean) => app.install(app.update?.selection ?? app.selection(), { ram });
   const upd = $derived(app.update);
   // a crash notice can be dismissed; it comes back only for a different crash
   const dismissedKey = "tg.crash.dismissed";
@@ -146,9 +146,17 @@
           {#if upd.core}<li>tinkerglass' core</li>{/if}
         </ul>
       {/if}
-      {#if upd.gone.length}<span>Not in this version any more, so the update removes it: <strong>{upd.gone.join(", ")}</strong>.</span>{/if}
-      <span>Everything is installed anew, as one piece. Your settings{app.bootState === "on" ? " and start at power-on" : ""} stay as they are.</span>
-      <div><button class="primary" onclick={update} disabled={!!app.busy}><Icon name="download" size={18} /> Update</button></div>
+      {#if upd.gone.length}<span>Not in this version any more{IS_DEV ? "" : ", so the update removes it"}: <strong>{upd.gone.join(", ")}</strong>.</span>{/if}
+      {#if IS_DEV}
+        <span>Try runs this version until the goggles restart; the installed version comes back afterwards. A persistent update replaces the installed version{app.bootState === "on" ? " and keeps start at power-on" : ""}.</span>
+        <div class="row">
+          <button class="primary" onclick={() => update(true)} disabled={!!app.busy}><Icon name="play" size={18} /> Try until restart</button>
+          <button onclick={() => update(false)} disabled={!!app.busy}><Icon name="download" size={18} /> Update permanently</button>
+        </div>
+      {:else}
+        <span>Everything is installed anew, as one piece. Your settings{app.bootState === "on" ? " and start at power-on" : ""} stay as they are.</span>
+        <div><button class="primary" onclick={() => update(false)} disabled={!!app.busy}><Icon name="download" size={18} /> Update</button></div>
+      {/if}
     </div>
   {/if}
 
@@ -256,7 +264,7 @@
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--surface-2); color: var(--muted); }
   .chip.warn { background: var(--warn-soft); color: var(--warn); }
   .mods-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 18px; align-items: start; }
-  .mods-rail { display: grid; gap: 10px; position: sticky; top: 16px; }
+  .mods-rail { display: grid; gap: 10px; }
   .mods-list { display: grid; gap: 4px; max-height: 62vh; overflow-y: auto; padding: 6px; border-radius: var(--r);
     background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
   .mod-item { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 10px 12px;
@@ -275,7 +283,6 @@
   .mods-pane.hidden { display: none; }
   @media (max-width: 760px) {
     .mods-layout { grid-template-columns: 1fr; }
-    .mods-rail { position: static; }
     .mods-list { max-height: 220px; }
   }
   /* scrolls sideways if it must, never up and down: the line is a shadow, the indicator and the

@@ -119,9 +119,8 @@ export function modsForBuild<T extends { manifest: Manifest }>(
     (!opts.only || isCore(manifest.id) || opts.only.includes(manifest.id)));
 }
 
-/** The version a build gets: package.json's, plus TG_VERSION_SUFFIX when set (CI sets
- * `pr-<n>-<commit>` for pull requests, so a PR build never shares a version with a release or
- * with another push of the same PR). */
+/** The version a build gets: package.json's, plus TG_VERSION_SUFFIX when set (CI uses
+ * `pr-<n>-<commit>` and `dev-<commit>` to distinguish builds from releases and each other). */
 export function buildVersion(root: string): string {
   const base = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }).version;
   const suffix = process.env.TG_VERSION_SUFFIX?.trim();
@@ -165,11 +164,7 @@ export async function build(
     const extra = kind === "lib"
       ? ["-shared", "-fPIC", "-fvisibility=hidden", `-Wl,-soname,${basename(relOut)}`]
       : ["-fPIE", "-pie"];
-    // staticlibs are prebuilt .a archives (e.g. libjpeg-turbo). They go after
-    // `srcs` so ld pulls what the mod code references. They contribute no
-    // DT_NEEDED (static linkage), so they don't need the ALLOWED_NEEDED allowlist.
-    const staticArgs = (unit.staticlibs ?? []);
-    run(tc.cc, [tc.target, ...COMMON, ...(unit.cflags ?? []), ...extra, ...LD, "-o", dst, ...srcs, ...staticArgs, ...(unit.libs ?? []).map((l) => `-l${l}`)]);
+    run(tc.cc, [tc.target, ...COMMON, ...(unit.cflags ?? []), ...extra, ...LD, "-o", dst, ...srcs, ...(unit.libs ?? []).map((l) => `-l${l}`)]);
     run(tc.strip, [kind === "lib" ? "--strip-unneeded" : "--strip-all", dst]);
     const dyn = execFileSync(tc.readelf, ["-d", dst]).toString();
     for (const m of dyn.matchAll(/\(NEEDED\)\s+Shared library: \[([^\]]+)\]/g))
@@ -200,7 +195,6 @@ export async function build(
   const withLibs = (unit: BuildUnit, srcs: string[], dir: string): [string[], Partial<BuildUnit>] => {
     const cflags = [...(unit.cflags ?? []), ...(unit.include ?? []).flatMap((d) => ["-I", join(dir, d)])];
     const libs = [...(unit.libs ?? [])];
-    const staticlibs = (unit.staticlibs ?? []).map((p) => join(dir, p));
     const all = [...srcs];
     if (unit.use?.includes("ui")) {
       const ui = join(root, "device/lib/ui");
@@ -213,7 +207,12 @@ export async function build(
       all.push(join(pb, "pb_common.c"), join(pb, "pb_encode.c"), join(pb, "pb_decode.c"));
       cflags.push("-I", pb);
     }
-    return [all, { ...unit, cflags, libs, staticlibs }];
+    if (unit.use?.includes("usbvideo")) {       // the USB video interface (PC Display, Screen Cast)
+      const uv = join(root, "device/lib/usbvideo");
+      all.push(join(uv, "usbvideo.c"));
+      cflags.push("-I", uv);
+    }
+    return [all, { ...unit, cflags, libs }];
   };
 
   // core modules and mods

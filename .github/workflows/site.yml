@@ -26,6 +26,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: ./tg dev build
       - run: ./tg web --build
+      - name: Check the production site's offline assets and manifest
+        run: ./node_modules/.bin/tsx --test host/web/test/site.test.ts
+        env:
+          TG_SITE_TEST: "1"
+          TG_SITE_KIND: official
       - uses: actions/upload-artifact@v7
         with:
           name: site

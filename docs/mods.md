@@ -59,6 +59,9 @@ A mod needs code inside the stock UI or a program (or both). Modules whose id st
 
 - `int` settings are sliders on the goggles and in the app (`min`, `max`, `step`, optional
   `unit` such as `"%"`).
+- `string` settings are text fields in the app (the goggles' settings app leaves them out); with
+  `"secret": true` (a password) the app's field is a password field and `tg config` hides the
+  value unless `--show-secrets`.
 - `config` keys land in `/data/vendor/tinkerglass/config/<id>.conf` as `key=value` (`bool` →
   `1`/`0`), only those someone set. Read them with `host->cfg_get()`: it returns the stored value
   checked against your `config` (an unknown choice or a bad number gives the default, numbers stay
@@ -74,6 +77,8 @@ A mod needs code inside the stock UI or a program (or both). Modules whose id st
   screen and the buttons while open, draws into a canvas, and gets keys by name. Preview its
   screens on the PC: build it with `-DTG_HOST` (see `device/core/settings/test`), run it with
   `TG_UI_KEYS=OK,DOWN,…` and `TG_UI_DUMP=/tmp/f-%02d.ppm`.
+- Other SDK libraries for `use`: `nanopb` (protobuf runtime) and `usbvideo` (the USB video
+  interface as a byte stream, one program at a time: `device/lib/usbvideo/tg_usbvideo.h`).
 - `data` slots appear as uploads in the app and land in `/data/vendor/tinkerglass/data/<id>/<file>`.
 - In the More menu the mods' entries come first, by `priority` (lower = higher up), and DJI's own entries (Wireless Streaming) after them.
 - Menu entries start `mods/<id>/bin/<run>` with fork/exec (no shell), in their own session,
@@ -156,8 +161,7 @@ Rules:
   a second. One connection per thread.
 - Yaw drifts and has no fixed zero: use it relative to a moment you choose. Pitch and roll are
   gravity-referenced.
-- Clients started from the ADB shell (`su`) can't reach the hub's socket under enforcing SELinux
-  (a session started with `--permissive` can); programs started from the menu can.
+- Clients started from the ADB shell (`su`) reach the hub's socket: sessions run permissive.
 - Recovery by hand: `tinkerglass_hub -Z` sends the MCU stop unless a hub runs (`-f` forces it).
 
 New providers (screen grant, buttons) come through this repository as part of

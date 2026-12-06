@@ -61,7 +61,8 @@ test("built site: app, worker and bundle are one pair", { skip }, async () => {
 
 test("built site: installable manifest with existing icons, linked from every page", { skip }, () => {
   const url = `${BASE}manifest.webmanifest`;
-  const { start, icons } = checkManifest(JSON.parse(read("manifest.webmanifest").toString()), url);
+  const manifest = JSON.parse(read("manifest.webmanifest").toString()) as { name: string };
+  const { start, icons } = checkManifest(manifest, url);
   assert.ok(existsSync(join(SITE, start.pathname.slice(new URL(BASE).pathname.length), "index.html")), "start_url is a page");
   for (const i of icons) {
     const png = readPng(read(i.url.pathname.slice(new URL(BASE).pathname.length)));
@@ -69,4 +70,11 @@ test("built site: installable manifest with existing icons, linked from every pa
   }
   for (const page of files().filter((f) => f.endsWith(".html")))
     assert.match(read(page).toString(), /<link rel="manifest" href="[./]*\/?manifest\.webmanifest"/, page);
+  const kind = process.env.TG_SITE_KIND;
+  if (kind) {
+    assert.ok(["official", "preview", "dev"].includes(kind), `unknown site kind: ${kind}`);
+    if (kind === "dev") assert.match(manifest.name, /development/);
+    else if (kind === "preview") assert.match(manifest.name, /preview/);
+    else assert.equal(manifest.name, "tinkerglass");
+  }
 });

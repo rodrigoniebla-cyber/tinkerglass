@@ -17,13 +17,13 @@
  *    takes the buttons (its menu, a panel, a quick bar, a dialog), found by
  *    class (exported __vmt_ symbols), no offsets. Published while a lease is held.
  *  - EVIOCGRAB is refused for dji_glasses, so apps can grab the buttons where
- *    the policy lets them (permissive sessions).
+ *    the policy lets them (sessions are permissive).
  *  - Key filter: while an app hides the GUI (alpha 0), the UI's own reads of
  *    the input devices lose the button presses (keyfilter.h), so the hidden
  *    UI can't navigate behind the app. While the GUI shows (alpha above 0) the
  *    UI loses only the lease's keys, and only while the UI is not busy, so
- *    its menus keep working. Needed under enforcing, where apps may not
- *    EVIOCGRAB.
+ *    its menus keep working. Needed for apps that don't EVIOCGRAB the
+ *    buttons (under enforcing none may).
  *  - Screenshot on request: write a scale (1, 2 or 4; empty = 1) to
  *    run/display/screencap.req, the GUI's scanout buffer appears as
  *    run/display/screencap.bgra (BGRA, 1920x1080 / scale, box-filtered).

@@ -14,7 +14,7 @@
  * run/menu/launch.req starts that entry's app exactly as a tap does (same
  * environment, same SELinux domain as the UI), with the extra args after the
  * entry's own. Hosts use it (`tg dev open`, eyepiece-pc) instead of starting apps
- * from the ADB shell, whose domain may not use the hub under enforcing.
+ * from the ADB shell, whose domain and environment differ.
  *
  * Order: our entries first (by priority), then DJI's own: the stock Reload runs on data that
  * reports no items, then we add ours and the stock items in that order.

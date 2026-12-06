@@ -30,8 +30,8 @@
   const shown = $derived(source === "pc" ? lines : lines.filter((l) =>
     (comp === "all" || l.includes(` ${comp}[`)) && (level === "all" || / [WE] /.test(l.slice(24, 28)))));
 
-  /** Every log, whole and unfiltered (not just what this page shows), as JSON. It includes the
-   *  kernel's SELinux denials, which only a root shell reads: ADB for this one step. */
+  /** Every log, whole and unfiltered (not just what this page shows), as JSON. The bridge's
+   *  logs and the state files need a root shell: ADB for this one step. */
   async function report(): Promise<string> {
     const r = await app.adb((dev) => collectReport(dev, {
       client: `web ${app.bundle?.meta.version ?? "?"} (${app.bundle?.meta.git ?? "?"})`,
