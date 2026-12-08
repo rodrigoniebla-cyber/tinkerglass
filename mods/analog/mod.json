@@ -1,0 +1,51 @@
+{
+  "schema": 2,
+  "id": "analog",
+  "name": "Analog FPV",
+  "version": "0.4.0",
+  "summary": "Receive 5.8 GHz analog FPV video on the goggles' Sparrow2 SDR through OpenDJI's volatile AP hook. Receive-only, and the pigeon must be on a za530_* slot.",
+  "description": "Adds an Analog FPV screen to the goggles' menu that drives OpenDJI's Sparrow2 stack: pick an FPV band and channel, tune the receiver, scan all bands, start or stop continuous receive, and read the live signal and sync. Underneath, s2_sdr_daemon captures raw I/Q and FM-CVBS-demodulates it, and a preload library (analog.so) puts the decoded picture on the panel. The binaries and the AP hook are OpenDJI's, built for DJI fw-1400, which is what the za530_lite/za530_pro pigeon slots ship; they are staged in /data/local/tmp by you, not by this mod. The hook itself is loaded by OpenDJI's s2_ap_bringup.py from a PC (it drives adb and the pigeon's LK console), once per power-cycle. This mod does not switch the pigeon slot (do it in the stock UI: Linking -> O4 for za530_lite, Avata 2 to go back), does not write /system, does not flash, and does not touch cmpu_pro. Receive-only: the hook hard-blocks the TXDFE and the CP/TX-release registers.",
+  "authors": ["tinkerglass community", "OpenDJI (LAP87)"],
+  "license": "AGPL-3.0-or-later",
+  "links": {
+    "companions": [{ "label": "OpenDJI (the SDR stack this drives)", "url": "https://github.com/LAP87/OpenDJI" }]
+  },
+  "requires": ["core.menu"],
+  "default": false,
+  "experimental": true,
+  "capabilities": [
+    "pick an FPV band and channel and tune the receiver",
+    "scan 68 channels across A/B/E/F/R/H/L and jump to the strongest",
+    "start and stop continuous analog receive (stop restores stock O4 digital)",
+    "show the live signal level and the FM-CVBS sync confidence",
+    "put the decoded analog picture on the goggles' screen"
+  ],
+  "notes": [
+    "The slot switch is not done here: the DUML 0x06/0x81 handler is CP-internal. Use the stock UI: Linking -> O4 (za530_lite), back with Avata 2 (wa520).",
+    "The hook is built for fw-1400, which the za530_* slots are (omc_init@0x894 == 0x0000a625, verified).",
+    "The hook is loaded from a PC with OpenDJI's s2_ap_bringup.py, once per power-cycle; this mod only checks that iface 10 answers.",
+    "OpenDJI is MIT. See third_party/opendji/NOTICE.md."
+  ],
+  "build": {
+    "bins": {
+      "analog_bridge": {
+        "src": ["bridge/analog_bridge.c"],
+        "use": ["ui"]
+      }
+    },
+    "preload": {
+      "src": ["bridge/analog_view.c"],
+      "libs": ["dl"]
+    }
+  },
+  "assets": ["assets/icon.rgba"],
+  "menu": [
+    {
+      "label": "Analog FPV",
+      "subtitle": "5.8 GHz receive",
+      "icon": "assets/icon.rgba",
+      "run": "analog_bridge",
+      "priority": 310
+    }
+  ]
+}
