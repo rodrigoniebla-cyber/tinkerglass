@@ -117,7 +117,8 @@ export async function enterUsbMode(dev: Device, o: SessionOpts & { reconnect: ()
     try {
       const c = await o.reconnect();
       const u = await tgd(c, "usb");
-      if (u.ok && u.active) d = c;
+      // the start that follows needs permissive: a connection whose switch did not settle is retried
+      if (u.ok && u.active) { requirePermissive(c); d = c; }
     } catch (e) { log(`waiting for ADB in the new mode: ${(e as Error).message}`); }
     if (!d) await sleep(1500);
   }

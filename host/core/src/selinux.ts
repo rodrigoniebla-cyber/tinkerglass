@@ -34,18 +34,25 @@ export const stayedEnforcing = (fw: FirmwareInfo | undefined) =>
   "status, logs and the shell work, installing and starting the mods don't";
 
 /** Once per ADB connection: records the firmware and makes SELinux permissive until the next
- *  reboot; `dev.permissive` is false when the switch did not take. */
+ *  reboot; `dev.permissive` is false when the switch did not take. Both are set only once it
+ *  finished, so a transport can mark the mode unknown (`permissive` false, no `firmware`). */
 export async function connected(dev: Device): Promise<void> {
-  dev.firmware = firmwareInfo(firmwareFromBuild((await dev.sh("getprop ro.dji.build.version")).out.trim()));
-  if ((await selinuxMode(dev)) === "Permissive") { dev.permissive = true; return; }
-  await dev.sh(devmemScript(dev.firmware));
-  dev.permissive = (await settled(dev, "Permissive")) === "Permissive";
+  const fw = firmwareInfo(firmwareFromBuild((await dev.sh("getprop ro.dji.build.version")).out.trim()));
+  let permissive = (await selinuxMode(dev)) === "Permissive";
+  if (!permissive) {
+    await dev.sh(devmemScript(fw));
+    permissive = (await settled(dev, "Permissive")) === "Permissive";
+  }
+  dev.firmware = fw;
+  dev.permissive = permissive;
 }
 
 /** Refuses on goggles that stayed enforcing (`su` may not `runcon` into the session's domain,
- *  remount /vendor or write /cache). */
+ *  remount /vendor or write /cache), and while the mode is unknown. */
 export function requirePermissive(dev: Device): void {
-  if (dev.permissive === false) throw new Error(stayedEnforcing(dev.firmware));
+  if (dev.permissive !== false) return;
+  throw new Error(dev.firmware ? stayedEnforcing(dev.firmware)
+    : "the SELinux mode is not known: the ADB connection did not finish opening; reconnect");
 }
 
 /** The mode after a switch. Right after it the shell's answers can get lost for a few seconds

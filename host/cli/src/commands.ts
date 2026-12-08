@@ -7,7 +7,7 @@ import { readBundle, type Bundle } from "../../core/src/bundle.ts";
 import { device, devPath, firmware, INTERACTIVE_SHELL, type FirmwareInfo } from "../../core/src/contract.ts";
 import { shq, sleep, type Device } from "../../core/src/device.ts";
 import { tgd, tgdOk, isHealthy, log as tgdLog, status, suspect, type TgdStatus } from "../../core/src/tgd.ts";
-import { bootStartText } from "../../core/src/bootstart.ts";
+import { bootStartText, stateUnreadable } from "../../core/src/bootstart.ts";
 import { launchApp } from "../../core/src/apps.ts";
 import { BOOT_MODES, enterUsbMode, install, maybeEnterUsbMode, reloadSession, getConfig, setBootMode, setConfig, startSession, uninstall, type BootMode } from "../../core/src/install.ts";
 import { isKey, KEYS, pressKeys, type KeyName } from "../../core/src/input.ts";
@@ -66,14 +66,15 @@ function describe(s: TgdStatus | null): string {
   const lines = [
     `tinkerglass ${s.version ?? "?"} (${s.dir ?? "no current version"}), tgd ${s.tgd}`,
     `session: ${s.session.running ? (isHealthy(s) ? "running, healthy" : "running, not yet healthy") : "not running"}; stock UI ${s.stock_ui || "?"}`,
+    stateUnreadable(s) ? `boot start: unknown (${stateUnreadable(s)})` :
     s.disabled ? "boot start: NEVER (the kill switch: no session starts, at power-on or by hand, until ./tg boot on or off)" :
-    `boot start: ${s.armed ? `armed (${s.attempts}/${s.attempts_max} failed starts)${!s.boot_trigger ? ", but NO TRIGGER planted (./tg boot on)" : ""}` : s.boot_start_installed ? "installed, not armed" : "off"}` +
+    `boot start: ${s.armed ? `armed (${s.attempts}/${s.attempts_max} failed starts)${s.boot_trigger === false ? ", but NO TRIGGER planted (./tg boot on)" : s.boot_trigger === null ? ", trigger not readable (access denied)" : ""}` : s.boot_start_installed ? "installed, not armed" : "off"}` +
       `${s.ram && s.armed ? " (from the /vendor install; the RAM try has no boot rc)" : ""}`,
     `mods: ${(s.mods ?? []).map((m) => `${m.id} ${m.version}`).join(", ") || "none"}${s.ram ? " (RAM try: a restart brings back what is on /vendor)" : ""}`,
     `/vendor: ${s.vendor_ro ? "read-only" : "READ-WRITE"}`,
   ];
   if (s.usb) lines.push(`USB mode: ${s.usb.enabled ? "on" : "off"} at boot start, ${s.usb.active ? "active now" : "not active now"}`);
-  if (s.tree) lines.push(`directories: ${s.tree} (repaired at the next start)`);
+  if (s.tree && !stateUnreadable(s)) lines.push(`directories: ${s.tree} (repaired at the next start)`);
   if (s.last_boot) lines.push(`last boot: ${s.last_boot}`);
   if (s.last_crash) lines.push(`last crash: ${s.last_crash}`);
   if (s.other_versions.length) lines.push(`other versions: ${s.other_versions.join(", ")}`);
@@ -115,14 +116,20 @@ async function sinceMs(dev: Device, v: string | undefined, now: number): Promise
 /** One timeline: tinkerglass's log (wall time), the bridge's log (ms since boot) and the kernel
  *  log (s since boot), all in wall time, sorted. */
 async function timeline(dev: Device, lines: number): Promise<{ t: number; line: string }[]> {
-  const [now, up] = (await dev.sh("date +%s%3N; cat /proc/uptime")).out.trim().split("\n");
-  const boot = Number(now) - parseFloat(up) * 1000;
+  const [first, up] = (await dev.sh("date +%s%3N; cat /proc/uptime 2>/dev/null")).out.trim().split("\n");
+  const now = Number(first), boot = now - parseFloat(up) * 1000;
   // a line whose number is no time (or out of Date's range) must not end the whole command
   const iso = (t: number) => { const d = new Date(t); return Number.isNaN(d.getTime()) ? "????-??-??T??:??:??.???Z" : d.toISOString(); };
   const out: { t: number; line: string }[] = [];
+  const note = (what: string) => { const t = Number.isFinite(now) ? now : Date.now(); out.push({ t, line: `${iso(t)} (tg) ${what}` }); };
   for (const l of (await tgdLog(dev, lines)).split("\n")) {
     const t = Date.parse(l.slice(0, 24));
     if (l && !Number.isNaN(t)) out.push({ t, line: l });
+  }
+  // without a clock or an uptime the bridge and kernel lines can't be placed: leave them out
+  if (!Number.isFinite(boot)) {
+    note("bridge and kernel lines left out: the goggles' uptime is not readable");
+    return out.sort((x, y) => x.t - y.t);
   }
   const bridge = await dev.sh(`tail -n ${lines} ${shq(devPath("run", "pcdisplay/bridge.log"))} 2>/dev/null`);
   for (const l of bridge.out.split("\n")) {
@@ -131,10 +138,13 @@ async function timeline(dev: Device, lines: number): Promise<{ t: number; line: 
   }
   // periodic chatter of the radio, the DSPs, the clock and /blackbox, at every few seconds
   const noise = "WCN BASE: info: (tx|rx):|\\[DSPF\\]: dsp:[0-9] monitor thread|\\(sys_time_record\\)|\\(spc_manager\\) INFO, path";
-  const k = (await dev.sh(`dmesg | grep -Ev '${noise}' | tail -n ${lines}`)).out;
+  // dmesg's own error (e.g. "klogctl: Permission denied") says the kernel log is unreadable,
+  // unlike a readable log without matching lines
+  const k = (await dev.sh(`dmesg 2>&1 | grep -Ev '${noise}' | tail -n ${lines}`)).out;
   for (const l of k.split("\n")) {
     const m = /^\[\s*(\d+\.\d+)\]\s*(.*)$/.exec(l);
     if (m) { const t = boot + parseFloat(m[1]) * 1000; out.push({ t, line: `${iso(t)} K ${m[2]}` }); }
+    else if (l.startsWith("dmesg:")) note(`kernel log: ${l.slice(6).trim()}`);
   }
   return out.sort((x, y) => x.t - y.t);
 }

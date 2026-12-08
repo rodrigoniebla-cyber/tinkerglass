@@ -16,7 +16,8 @@ export interface Device {
   sh(cmd: string): Promise<ShellResult>;
   push(path: string, data: Uint8Array, mode?: number): Promise<void>;
   pull(path: string): Promise<Uint8Array>;
-  /** Recorded by selinux.ts `connected`; `permissive` absent (never connected) counts as true. */
+  /** Recorded by selinux.ts `connected`; `permissive` absent (never connected) counts as true,
+   *  false without `firmware` means not known (a reconnect that did not finish). */
   firmware?: FirmwareInfo;
   permissive?: boolean;
   /** Re-open after the goggles re-enumerated (stopping the UI can do that). */

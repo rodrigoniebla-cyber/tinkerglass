@@ -74,6 +74,7 @@ typedef struct {
                              slider: the value as text, next to the bar */
     int kind;
     int pos, min, max;    /* slider only: the bar shows pos within min..max */
+    int dim;              /* drawn dimmed: a weak row among strong ones (still selectable) */
 } tg_ui_item;
 /* Title, subtitle, a list with one selected row (scrolls as needed) and a hint
  * line at the bottom. Draws the whole canvas; call tg_ui_present() after. */
@@ -81,5 +82,9 @@ void tg_ui_list(tg_ui *ui, const char *title, const char *subtitle, const tg_ui_
                 int selected, const char *hint);
 /* A centred message on the standard background (e.g. "Applying…"). */
 void tg_ui_message(tg_ui *ui, const char *title, const char *text);
+/* A short note in an accent pill at the right end of the next screen's title line (e.g. "Saved"):
+ * call it before tg_ui_list or tg_ui_message, which cut the title short of it. `text` must stay
+ * valid until then; the note shows on that screen only. `failed` draws it red (e.g. "Not saved"). */
+void tg_ui_note(tg_ui *ui, const char *text, int failed);
 
 #endif

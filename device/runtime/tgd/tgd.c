@@ -207,7 +207,8 @@ static int cmd_status(void) {
 
     P(p, TG_PATH_BOOT_RC);
     printf(",\"boot_start_installed\":%s", tgc_exists(p) ? "true" : "false");
-    printf(",\"boot_trigger\":%s", boot_trigger_present() ? "true" : "false");
+    /* null: not readable from this domain (the ADB shell under enforcing) */
+    printf(",\"boot_trigger\":%s", !boot_trigger_readable() ? "null" : boot_trigger_present() ? "true" : "false");
     PJ(p, TG_PATH_STATE, TG_FILE_ARMED);
     printf(",\"armed\":%s", tgc_exists(p) ? "true" : "false");
     PJ(p, TG_PATH_STATE, TG_FILE_DISABLED);

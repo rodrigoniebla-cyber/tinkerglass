@@ -573,7 +573,7 @@ describe("boot", () => {
     assert.ok(log.indexOf("SELinux permissive") < log.indexOf("starting dji_glasses"), "before the modded session");
   });
 
-  test("a failed switch (no address with the signature, no /dev/mem): no session, stock UI, not an attempt", async () => {
+  test("a failed switch (no address with the signature, no /dev/mem): no session, stock UI, a failed start", async () => {
     for (const [mem, why] of [[true, /no known selinux_state address matched/], [false, /cannot open \/dev\/mem/]] as const) {
       const r = makeRoot();
       installArmed(r);
@@ -583,7 +583,7 @@ describe("boot", () => {
       if (mem) assert.deepEqual([memWord(r, MEM_A), memWord(r, MEM_B)], [0x01000101, 0], "nothing written");
       assert.equal(read(r, "ui.log"), "", "no modded UI");
       assert.doesNotMatch(ctl(r), /ctl\.stop dji_glasses/, "the stock UI was never stopped");
-      assert.equal(read(r, "data/vendor/tinkerglass/state/attempts").trim(), "0");
+      assert.equal(read(r, "data/vendor/tinkerglass/state/attempts").trim(), "1", "counted like any failed start");
       assert.match(read(r, "data/vendor/tinkerglass/state/last_boot"), /skipped: SELinux switch failed/);
       assert.equal(triggerPresent(r), true, "the next boot tries again");
       const log = read(r, "data/vendor/tinkerglass/log/tinkerglass.log");

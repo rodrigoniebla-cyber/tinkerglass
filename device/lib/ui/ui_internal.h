@@ -31,6 +31,8 @@ struct tg_ui {
     /* buttons */
     int key_fd[2];
     int64_t opened_ms, back_down_ms;
+    int held, held_dev, held_code;      /* UP or DOWN while it is down */
+    int64_t held_ms, held_next_ms;
     /* GUI-hide lease */
     int lease_fd;
     /* popup mode: shared frame file and its lock (core.display shows it) */
@@ -47,6 +49,8 @@ struct tg_ui {
     pthread_mutex_t mu;
     uint32_t pushed;
     int dump_n;                      /* host builds */
+    const char *note;                /* tg_ui_note, for the next screen */
+    int note_failed;                 /* red, not the accent */
 };
 
 void ui_log(tg_ui *ui, char level, const char *fmt, ...) __attribute__((format(printf, 3, 4)));

@@ -25,7 +25,16 @@
     "input_dir": "/dev/input",
     "dev_mem": "/dev/mem",
     "legacy_natartos": "/vendor/natartos",
-    "dev_tmp": "/data/local/tmp/tinkerglass-dev"
+    "dev_tmp": "/data/local/tmp/tinkerglass-dev",
+    "analog_dir": "/data/vendor/tinkerglass/data/analog",
+    "radio_reset": "/sys/class/gpio/gpio0/value",
+    "radio_power_1": "/sys/class/gpio/gpio96/value",
+    "radio_power_2": "/sys/class/gpio/gpio99/value",
+    "radio_console": "/dev/ttyS1",
+    "radio_firmware": "/vendor/modem_firmware/sparrow2",
+    "radio_calibration": "/cali/sdr/nvram",
+    "usb_sysfs": "/sys/bus/usb/devices",
+    "usb_nodes": "/dev/bus/usb"
   },
   "files": {
     "index": "index",
