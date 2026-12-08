@@ -389,6 +389,20 @@ static void keys_close(tg_ui *ui) {
     for (int i = 0; i < 2; i++) if (ui->key_fd[i] >= 0) { close(ui->key_fd[i]); ui->key_fd[i] = -1; }
 }
 
+/* The joystick's driver has no auto-repeat, so a held UP or DOWN is repeated here, faster after a
+ * while. Asks the driver whether it is still held: a lost release must not scroll on. */
+#define REPEAT_AFTER 400
+static int held_key(tg_ui *ui, int64_t now) {
+    if (!ui->held || now < ui->held_next_ms) return TG_UI_NONE;
+    unsigned char down[KEY_MAX / 8 + 1] = { 0 };
+    if (ioctl(ui->key_fd[ui->held_dev], EVIOCGKEY(sizeof down), down) < 0 || !(down[ui->held_code / 8] >> ui->held_code % 8 & 1)) {
+        ui->held = 0;
+        return TG_UI_NONE;
+    }
+    ui->held_next_ms = now + (now - ui->held_ms > 1500 ? 35 : 90);
+    return ui->held;
+}
+
 int tg_ui_key(tg_ui *ui, int timeout_ms) {
     int64_t end = timeout_ms < 0 ? -1 : tgc_mono_ms() + timeout_ms;
     const char *devs[2] = { TG_KEY_BACK_DEV, TG_KEY_UP_DEV };
@@ -397,9 +411,14 @@ int tg_ui_key(tg_ui *ui, int timeout_ms) {
         int64_t now = tgc_mono_ms();
         if (ui->back_down_ms && now - ui->back_down_ms >= 1500) { ui->back_down_ms = 0; return TG_UI_EXIT; }
         if (end >= 0 && now >= end) return TG_UI_NONE;
+        int wait = ui->held && ui->held_next_ms - now < 100 ? (int)(ui->held_next_ms > now ? ui->held_next_ms - now : 0) : 100;
         struct pollfd pf[2] = { { ui->key_fd[0], POLLIN, 0 }, { ui->key_fd[1], POLLIN, 0 } };
-        int r = poll(pf, 2, 100);
+        int r = poll(pf, 2, wait);
         if (r < 0 && errno != EINTR) return TG_UI_EXIT;
+        if (r == 0) {
+            int k = held_key(ui, tgc_mono_ms());
+            if (k) return k;
+        }
         if (r <= 0) continue;
         for (int i = 0; i < 2; i++) {
             if (!(pf[i].revents & POLLIN)) continue;
@@ -412,8 +431,16 @@ int tg_ui_key(tg_ui *ui, int timeout_ms) {
                     if (KEYMAP[k].key == TG_UI_BACK) {
                         if (ev.value == 1) ui->back_down_ms = tgc_mono_ms();
                         else if (ev.value == 0 && ui->back_down_ms) { ui->back_down_ms = 0; return TG_UI_BACK; }
-                    } else if (ev.value == 1 || ev.value == 2) {
-                        return KEYMAP[k].key;               /* 2 = auto-repeat: scrolling */
+                    } else if (ev.value == 1) {
+                        int key = KEYMAP[k].key;
+                        ui->held = key == TG_UI_UP || key == TG_UI_DOWN ? key : 0;
+                        ui->held_dev = i;
+                        ui->held_code = ev.code;
+                        ui->held_ms = tgc_mono_ms();
+                        ui->held_next_ms = ui->held_ms + REPEAT_AFTER;
+                        return key;
+                    } else if (ev.value == 0 && ev.code == ui->held_code) {
+                        ui->held = 0;
                     }
                 }
             }
@@ -450,8 +477,9 @@ int tg_ui_present(tg_ui *ui) {
     return 0;
 }
 
+/* TIMEOUT in $TG_UI_KEYS is a wait that ran out: TG_UI_NONE when the app waits with a timeout,
+ * skipped when it waits forever (such a wait never runs out). */
 int tg_ui_key(tg_ui *ui, int timeout_ms) {
-    (void)timeout_ms;
     static const char *names[] = { "", "UP", "DOWN", "LEFT", "RIGHT", "OK", "BACK", "EXIT" };
     static char *keys, *pos;
     answer_screencap(ui);
@@ -460,6 +488,7 @@ int tg_ui_key(tg_ui *ui, int timeout_ms) {
         char *tok = pos;
         pos = strchr(pos, ',');
         if (pos) *pos++ = 0;
+        if (!strcmp(tok, "TIMEOUT") && timeout_ms >= 0) return TG_UI_NONE;
         for (int i = 1; i < 8; i++) if (!strcmp(tok, names[i])) return i;
     }
     return TG_UI_EXIT;

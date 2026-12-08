@@ -27,6 +27,7 @@
  *  - Screenshot on request: write a scale (1, 2 or 4; empty = 1) to
  *    run/display/screencap.req, the GUI's scanout buffer appears as
  *    run/display/screencap.bgra (BGRA, 1920x1080 / scale, box-filtered).
+ *  - Clears a pointer DJI forgot to initialise, a crash at the UI's start (tutorial.h).
  *  - ui_post: runs a module's function on the UI thread. EwProcessSignals,
  *    which the UI's main loop (EwGuiRun in libew_gls) calls once per round
  *    through the PLT, is interposed; queued functions run after it.
@@ -70,6 +71,7 @@
 #include "tg_popup.h"
 #include "tg.h"
 #include "keyfilter.h"
+#include "tutorial.h"
 #include "bgsupp.h"
 
 TG_MOD("core.display");
@@ -383,6 +385,14 @@ static volatile uint32_t g_pop_have;         /* the frame the bitmap holds (0: n
 /* UI thread only */
 static void *g_pop_view, *g_pop_raw, *g_pop_group, *g_pop_parent;
 static popmap *g_pop_pm;                     /* the popup the view shows */
+
+/* McTutorial::Manager::init() */
+__attribute__((visibility("default"))) void _ZN10McTutorial7Manager4initEv(void *self) {
+    void (*real)(void *) = (void (*)(void *))dlsym(RTLD_NEXT, "_ZN10McTutorial7Manager4initEv");
+    uint64_t was = tutorial_clear(self, dlsym(RTLD_NEXT, "_ZN10McTutorial7Manager15runStateMachineEv"));
+    if (was && H) TG_LOG(H, TG_INFO, "the tutorial's state pointer was 0x%llx before its init: cleared", (unsigned long long)was);
+    if (real) real(self);
+}
 
 typedef int (*needs_update_fn)(void *root);
 __attribute__((visibility("default"))) int CoreRoot__DoesNeedUpdate(void *root) {
@@ -891,10 +901,11 @@ static void *worker(void *arg) {
         void *h = g_gui_handle;
         if (plane < 0 || !h) continue;          /* GUI has not pushed a frame yet */
         if (!bset) bset = (blending_set_fn)dlsym(RTLD_DEFAULT, "duss_hal_display_plane_blending_set");
-        if (!bset) { TG_LOG(H, TG_ERROR, "gui_hide: no blending_set"); ts_slow.tv_sec = 1; continue; }
-        /* stock GUI blending: per-pixel alpha, gfx0 order 2, gfx1 order 1; a lease adds a global
-         * alpha on top */
-        gui_blend_t b = { 1, (unsigned char)(held ? 1 : 0), 0, 0, held ? (unsigned)alpha : 255u, 0,
+        if (!bset) { TG_LOG(H, TG_ERROR, "gui_hide: no blending_set"); ts.tv_sec = 1; continue; }
+        /* stock GUI blending: per-pixel alpha, gfx0 order 2, gfx1 order 1. A global alpha replaces
+         * the pixels' own, so at 255 the UI's empty areas would cover the app's picture in black:
+         * full opacity is the stock blending. */
+        gui_blend_t b = { 1, (unsigned char)(held && alpha < 255 ? 1 : 0), 0, 0, held ? (unsigned)alpha : 255u, 0,
                           (unsigned char)(plane == 6 ? 1 : 2), { 0, 0 }, 0, 0, 0 };
         int r = bset(h, (signed char)plane, &b);
         if (r != 0) { TG_LOG(H, TG_WARN, "gui_hide: blending_set failed (%d)", r); continue; }

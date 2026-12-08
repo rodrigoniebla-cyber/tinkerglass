@@ -17,6 +17,7 @@ several of these.
 | Settings | `config` | shown on the goggles by the tinkerglass settings app; stored in `config/<id>.conf` |
 | User data | `data` | upload slots in the app; stored in `data/<id>/` |
 | Files | `assets` | installed next to the code |
+| Code for another processor | `build.images` | a raw image among the assets (the radio's Cortex-M7; see `mods/analog`) |
 | A web panel | `web.panel` | first-party only |
 
 A mod needs code inside the stock UI or a program (or both). Modules whose id starts with

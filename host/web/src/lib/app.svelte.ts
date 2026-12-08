@@ -399,7 +399,7 @@ class App {
     this.noteSelinux(dev);
     connection.connected = true;
     this.startHealth();
-    if (!this.fw?.version) this.setFw(dev.firmware);
+    if (!this.fw?.version) this.setFw(dev.firmware ?? null);
     this.status = await this.g.status();
     // independent reads, at once (one ADB connection carries several shells)
     const [legacy] = await Promise.all([detectLegacy(dev), this.loadBundle()]);
@@ -411,7 +411,7 @@ class App {
     if (this.link && this.g) { this.status = await this.g.status(); return; }
     if (!this.dev) return;
     try { this.status = await new AdbGoggles(this.dev).status(); } catch (e) {
-      try { await this.dev.reconnect(); this.status = await new AdbGoggles(this.dev).status(); } catch { throw e; }
+      try { await this.dev.reconnect(); this.noteSelinux(this.dev); this.status = await new AdbGoggles(this.dev).status(); } catch { throw e; }
     }
   };
 
@@ -459,7 +459,7 @@ class App {
     // an ADB transport often just needs a new connection (adbd restarted, the goggles
     // re-enumerated): try that before calling it lost
     if (this.dev) {
-      try { await this.dev.reconnect(); await ask(); this.healthFails = 0; return; } catch { /* lost */ }
+      try { await this.dev.reconnect(); this.noteSelinux(this.dev); await ask(); this.healthFails = 0; return; } catch { /* lost */ }
     }
     this.markLost();
   }

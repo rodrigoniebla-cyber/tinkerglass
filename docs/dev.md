@@ -205,10 +205,11 @@ is, and the host switches goggles that booted stock (BACK bypass, boot start off
 ADB connection opens (`tg`'s `connectDevice`, the app's ADB connect and reconnect); only a reboot
 switches back. Everything after that assumes permissive (`runcon`, which `su` may not do under
 enforcing; commits; `/cache` writes; the kernel log). Where no known `selinux_state` address
-matches, the connection stays enforcing: status, logs, the support report and the shell work;
-install, start, boot mode, uninstall, rollback, `--undo` and the USB switch refuse. The control
-link needs no switch. Only the boot path itself (trigger, init, charger boots, timing) still needs
-a power-cycle.
+matches, the connection stays enforcing: status, logs, the support report and the shell work
+(status and `logs --all` say what they could not read: the boot state, the `/cache` trigger, the kernel log);
+install, start, boot start `on`/`off`, uninstall, rollback, `--undo` and the USB switch refuse;
+the kill switch (`never`, a state file) is still tried. The control link needs no switch. Only
+the boot path itself (trigger, init, charger boots, timing) still needs a power-cycle.
 
 With a session running (`./tg dev push`):
 

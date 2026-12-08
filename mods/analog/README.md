@@ -1,97 +1,124 @@
-# analog — pigeon SDR firmware-swap loader (experimental)
+# Analog FPV (`analog`)
 
-> **Status 2026-12-05 PM.** Static RE of the goggles AP binary found **no
-> raw-IQ interface visible on stock firmware** — pigeon only exposes
-> already-demodulated digital video over USB, and there's no AP-side tuning
-> code (it's all forwarded to pigeon over DUML). That means Visor's approach
-> is one of: (a) pigeon-side firmware mod — which is exactly what this
-> installer enables, (b) a hidden dump channel we can flip via a config
-> override, or (c) something weirder. Tomorrow's hardware probes narrow it
-> down. Until then, **this mod is potentially the right tool**, not a
-> parallel-path investigation. See `docs/analog-fw-swap.md`.
+Analog 5.8 GHz video on the DJI Goggles 3, received by their own radio. No receiver module, no PC, nothing
+to solder: **ANALOG** is one more aircraft in the stock Select Aircraft menu.
 
-Installer side only. This mod lets third-party SDR firmware run on the
-Goggles 3 pigeon chip by repurposing an existing SDR variant slot in
-`/vendor/modem_firmware/sparrow2/` with user-supplied `.img` files.
+```
+VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
+```
 
-**This mod ships no payload.** You supply the encrypted `.img` files
-that pigeon's hardware decrypt engine accepts. Without working blobs
-this mod backs up and restores stock files only — a no-op pigeon-side.
+Status: **experimental**, Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
+nothing. Tested with one NTSC transmitter, on the bench and in one short flight close by. What was validated and what was not is in
+[docs/safety.md](../../docs/safety.md).
 
-See [`docs/analog-fw-swap.md`](../../docs/analog-fw-swap.md) for the
-design note. Full hardware analysis lives at
-`dji-research/goggles3-analog/FINDINGS.md` (gitignored).
+## Using it
 
-## Why approach B (repurpose a slot)
+1. Middle button > **Status** > **Switch** > **ANALOG**. The first time it searches all channels (about 10 s with the
+   radio's start) and shows the list, strongest first; later it goes straight to the remembered channel.
+2. Another channel, or a new search: **More > Analog Channel**. OK tunes a channel, remembers it and closes the list.
+3. Back to O4: choose the aircraft in the same menu. The radio restarts with DJI's firmware.
 
-Approach A (bind-mount a modded `/system/etc/dji.json` to add a new
-`"analog"` variant) **does not work on Goggles 3.** `/system` is
-dm-verity-verified; the kernel returns `EINVAL` on any `MS_BIND`
-targeting a dm-verity mount, even from a permissive context. Confirmed
-on hardware 2026-12-04.
+| | |
+|---|---|
+| Channels | bands A, B, E, F, R and the others of the list between 5472 and 5967 MHz |
+| Antennas | the best of the goggles' four, chosen anew up to every few milliseconds |
+| No signal | the noise stays visible, always: a pilot may still see something in it. DJI's message box names the channel |
+| Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
+| Recording | the Record button and the shortcut bar, with the goggles' own recorder: 30 fps, the goggles' UI is in it |
+| Album | the picture pauses while a video plays and comes back by itself |
+| Flying O4 | ANALOG, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
+| Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying |
 
-Approach B avoids `/system` entirely: pick an existing variant the user
-doesn't need (default `wa530`, which is a DJI Avata 2 variant), back up
-its files, replace them with user blobs, point `pigeon_current_type`
-at that slot. Fully reversible.
+O4's link, battery and connection displays are hidden while analog is on.
+
+## Limits
+
+- The receiver takes in 10 MHz. The sharpest edges, those of the OSD, need a little more and get a faint echo.
+- A change of gain, when the transmitter comes much closer or goes far away, costs 20-30 ms of picture.
+- The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
+- PAL is tested with synthetic signals only.
+- The latency from the camera to the eye has not been measured.
 
 ## How it works
 
-Three subcommands, invoked from the goggles menu:
+**The radio.** The goggles' O4 radio is a chip of its own (Sparrow2) with several cores, loaded by a DJI service at
+every boot. `view/load.c` restarts it the way that service does and adds a small program, the receive hook
+([hook/hook.c](hook/hook.c)), to free RAM of its application core. O4's search for an aircraft then runs as always;
+the hook has it listen on our channel, holds it there and sends the samples' phase over a USB channel the firmware
+leaves unused, 15.36 million a second. One table in the radio's RAM is changed so that the search accepts all analog
+channels. The search is moved off O4's channels before it starts, or the radio would link with an O4 aircraft that is on.
 
-- **Analog FPV: enable** — back up `/vendor/modem_firmware/sparrow2/wa530/`
-  to `/data/dji/mods/analog/backup/wa530/`. For every `.img` file the user
-  dropped in `/data/dji/mods/analog/custom/`, overwrite the matching file
-  in `wa530/`. Write `wa530` to `/cali/sdr/nvram/pigeon_current_type`.
-  Toggle `dji.sdrs_agent_service` so the service re-reads the variant
-  pointer and re-links the top-level sparrow2 files.
-- **Analog FPV: disable** — restore every `wa530/*.img` from backup, write
-  `wa520` to `pigeon_current_type`, toggle the service.
-- **Analog FPV: status** — print `pigeon_current_type`, which slot is
-  active (if any), and how many of the 5 swappable files the user has
-  dropped in `/data/dji/mods/analog/custom/`.
+**The antennas.** The search listens with all four receivers at once, and each has a power meter. The hook looks at them
+every millisecond and sends the strongest one's samples ([view/antenna.h](view/antenna.h)). A change takes effect at a
+millisecond's boundary; the samples before and after it are joined in phase, so it does not show.
 
-**Pigeon is only re-flashed on full OS boot.** Service-restart just
-re-links files. Reboot the goggles after `enable` to actually load the
-user-supplied firmware onto the chip.
+**The picture.** `analog_view` ([view/view.c](view/view.c) has the map of its threads) takes out the receiver's DC offset,
+demodulates, decodes line by line and scales every line as it comes in, so the picture is ready 1-2 ms after a field's
+last line. It is shown on the video plane below the stock UI.
 
-## Supplying your own firmware
+**The service.** `analog_view serve` owns the radio from the moment it leaves O4 until it is back there. It runs the
+picture or a search as a child process; one that dies or hangs is started again, the second time with a freshly loaded
+radio. After four failures, and on every way out, the radio is restarted with the stock firmware.
 
-Drop custom `.img` files at:
+**The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
+DJI's recorder.
 
+## Files
+
+In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/device.json)):
+
+| File | Who writes | What |
+|---|---|---|
+| `analog.cmd` | UI, channel list | appended commands: `set-mode analog band R ch 5 freq 5806`, `set-mode digital`, `search all\|common` |
+| `analog.conf` | UI, channel list, service | `key=value`, atomic: `mode`, the remembered channel, `scan_bands` (1: a first search only of the common bands) |
+| `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `signal_db`, `channel`, `freq_mhz`, `standard` |
+| `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
+| `radio` | service | the boot in which the radio is ours; without a running service the UI starts one to clean up |
+| `service.log` | service and its children | emptied at 256 KiB |
+| `analog-enter`, `menu.cmd`, `analog-leave` | the preload | a press in Select Aircraft, on its way to the entry worker |
+| `service.lock`, `list.lock` | service; list, playback | one service; the picture pauses while the second one is held |
+| `flying` | the preload | there while an O4 aircraft is armed: the list and the service leave the radio alone |
+| `files.lock` | whoever changes `analog.cmd` or `analog.conf` | held for the change ([files_lock.h](files_lock.h)) |
+
+## The ANALOG row
+
+The class map is in [RE-aircraft-switch.md](RE-aircraft-switch.md). Three pointers in `libew_gls.so` are replaced from
+a late thread:
+
+| Pointer | Replacement |
+|---|---|
+| `DuStatusMenuUavSwitchItemMenuDataSource` vtable slot 11, `Size` | stock count + 1 |
+| same vtable, slot 12, `At` | the extra index returns a copy of a stock tile with our title and picture |
+| GOT entry of `DuStatusMenuUavSwitchDataSource_OnSetToSetUavType` | the ANALOG index runs our action, the rest goes to the stock setter |
+
+## Safety
+
+- **The mod only receives.** The hook has no command to transmit and refuses writes to the transmitter's registers.
+  Whether DJI's firmware sends anything by itself while it searches for an aircraft was not measured.
+- **O4 gets its own radio back.** The channel table is changed only while analog is on: every way out of analog restarts
+  the radio with DJI's firmware and tables. If the service and the modded UI are both killed at once, a power cycle does.
+- **DJI's radio firmware stays as it is.** The hook is only ever in the radio's RAM and is loaded anew each time analog
+  starts. With the mod installed and boot start on, the goggles come back in the mode used last, analog included.
+- **Known firmware only.** The UI's build number, every pointer that is replaced, and the radio firmware's words that
+  are about to change are compared first. If one differs, it is left alone.
+- No writes to `/system`, `/vendor` or any partition.
+
+## Build and test
+
+```sh
+./tg dev build --only=analog --experimental
+npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, picture, antennas
+./tg dev push --mods=analog --experimental     # RAM install; a reboot undoes it
+./tg logs --mod=analog                         # expect "installed: ANALOG added to Select Aircraft"
 ```
-/data/dji/mods/analog/custom/ap.img       # second-stage: your code
-/data/dji/mods/analog/custom/cp.img
-/data/dji/mods/analog/custom/dsp.img
-/data/dji/mods/analog/custom/l1c.img
-/data/dji/mods/analog/custom/scp.img
-```
 
-Then run `enable`. Only the five second-stage images are swappable;
-`bootarea.img` (signed chain-of-trust root), `rf_nvram.bin`,
-`cp_nvram.bin`, `ipc.bin`, `pwr.bin`, and `share_info.bin` stay stock.
+On the goggles `bin/analog_view -f 5843` shows a channel and prints its statistics every 2 s (leave analog first);
+`analog_view load <hook>` and `analog_view stock` restart the radio with the hook or without.
 
-**Do NOT** replace `bootarea.img` or anything with `cmpu_pro` / `cmpu_kdr`
-in its name. Those would brick pigeon's signature chain or permanently
-lock the chip.
+## Credits
 
-## Verified on hardware (2026-12-04)
+The receive hook, the sample format and the video decoder (`hook/`, `view/iq_pack.h`, `view/fm_cvbs_demod.*`) and the
+way to load the hook into the radio (`view/load.c`) come from [OpenDJI](https://github.com/LAP87/OpenDJI) by LAP87 and
+contributors, under the MIT licence ([view/LICENSE.OpenDJI](view/LICENSE.OpenDJI)). Thank you!
 
-Full enable → inode-check → disable cycle on Goggles 3 fw 01.00.1600:
-backup of wa530 captured, top-level `/vendor/modem_firmware/sparrow2/*.img`
-hardlinks flipped to wa530's inodes (205/206/208/210/213), disable
-restored to wa520 inodes (183/184/186/188/191), goggles stayed healthy
-throughout. Without custom blobs the backup and restore are over the
-same bytes — safe no-op.
-
-**Hypothesis NOT yet validated**: pigeon's acceptance of a custom
-encrypted blob (H1 in the design note). Needs a user with working blobs
-to test.
-
-## Slot choice
-
-The default slot is `wa530`. Override with `enable <other-slot>`. Valid
-names come from the 9 `support_type` entries in `/system/etc/dji.json`:
-`wa520`, `wa233`, `wa140`, `wm1695`, `wa521`, `za530_lite`, `za530_pro`,
-`wa020`, `wa530`. Picking the user's own drone's slot will break pairing
-with that drone until disable.
+The display code (`view/screen.c`) is a reduced version of [PC Display](../pcdisplay)'s.

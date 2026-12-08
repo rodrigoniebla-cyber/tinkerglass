@@ -363,3 +363,10 @@ test("SELinux stays enforcing (no known address): the connection opens, status w
   await assert.rejects(setBootMode(dev, "never"), (e: Error) => !why.test(e.message));
   assert.ok(dev.commands.some((c) => /safe on/.test(c)));
 });
+
+test("a reconnect that did not finish leaves the SELinux mode unknown: refused as unknown", async () => {
+  const dev = stock();
+  dev.permissive = false;   // what a transport sets before connected() runs again
+  await assert.rejects(startSession(dev, { log: quiet }), /the SELinux mode is not known/);
+  assert.deepEqual(dev.runconModes, [], "no runcon");
+});

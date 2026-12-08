@@ -48,6 +48,14 @@ export interface BuildUnit {
   use?: ("ui" | "nanopb" | "usbvideo")[];   // SDK libraries compiled in (device/lib/<name>)
 }
 
+/** Code for another processor of the goggles (the radio's Cortex-M7): one C file, linked at fixed
+ * addresses into a raw image, installed as an asset. */
+export interface ImageUnit {
+  src: string;            // relative to the mod directory
+  ld: string;             // linker script
+  max: number;            // bytes
+}
+
 /** SDK libraries a program can use (device/lib/<name>). */
 export const SDK_LIBS = ["ui", "nanopb", "usbvideo"] as const;
 
@@ -67,7 +75,7 @@ export interface Manifest {
   default?: boolean;
   experimental?: boolean;
   capabilities?: string[];
-  build?: { preload?: BuildUnit; bins?: Record<string, BuildUnit> };
+  build?: { preload?: BuildUnit; bins?: Record<string, BuildUnit>; images?: Record<string, ImageUnit> };
   assets?: string[];      // globs relative to the mod directory
   menu?: MenuEntry[];
   config?: Record<string, ConfigField>;
@@ -94,8 +102,10 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   for (const b of bins) if (!/^[a-z][a-z0-9_]{0,31}$/.test(b)) fail(`bad binary name ${b}`);
   for (const u of [x.build?.preload, ...Object.values(x.build?.bins ?? {})])
     for (const l of u?.use ?? []) if (!(SDK_LIBS as readonly string[]).includes(l)) fail(`unknown SDK library ${l}`);
-  const groupIds = new Set<string>();
-  for (const e of x.menu ?? []) if (e.group && e.id) groupIds.add(e.id);
+  for (const [n, i] of Object.entries(x.build?.images ?? {})) {
+    if (!/^[a-z][a-z0-9_]{0,31}\.bin$/.test(n)) fail(`bad image name ${n}`);
+    if (typeof i.src !== "string" || typeof i.ld !== "string" || !Number.isInteger(i.max) || i.max <= 0) fail(`image ${n}: needs src, ld and max`);
+  }
   for (const e of x.menu ?? []) {
     if (!e.label) fail("menu entry without label");
     if (e.group) {
