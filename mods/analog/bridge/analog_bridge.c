@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -84,7 +85,7 @@ static long read_line(const char *path, char *buf, size_t n) {
 static const char *status_get(const char *text, const char *key, char *out, size_t n) {
     size_t kl = strlen(key);
     out[0] = 0;
-    for (const char *p = text; p && *p; p = *p ? strchr(p, '\n') + 1 : NULL) {
+    for (const char *p = text; p && *p; ) {
         if (!strncmp(p, key, kl) && p[kl] == '=') {
             const char *v = p + kl + 1;
             size_t len = strcspn(v, "\n");
@@ -93,7 +94,9 @@ static const char *status_get(const char *text, const char *key, char *out, size
             out[len] = 0;
             return out;
         }
-        if (!strchr(p, '\n')) break;
+        const char *nl = strchr(p, '\n');
+        if (!nl) break;
+        p = nl + 1;
     }
     return out;
 }
@@ -113,6 +116,15 @@ static int daemon_running(void) {
     return run("pgrep -f '%s --daemon' >/dev/null 2>&1", DAEMON) == 0;
 }
 
+/* Wait until no daemon process is left (it holds iface 10 until it exits). */
+static int daemon_gone(int ms) {
+    for (int t = 0; t < ms; t += 100) {
+        if (!daemon_running()) return 1;
+        tgc_sleep_ms(100);
+    }
+    return !daemon_running();
+}
+
 static void send_cmd(const char *line) {
     char p[TGC_PATH_MAX], dir[TGC_PATH_MAX];
     tgc_mkdirs(real_path(dir, sizeof dir, ODJI), 0777);
@@ -122,8 +134,34 @@ static void send_cmd(const char *line) {
     fclose(f);
 }
 
-static void start_daemon(void) {
+/* Start the daemon and wait until it is really up.
+ *
+ * The daemon records the end of analog.cmd at start and only reads lines
+ * appended after that, so a command written too early is silently dropped.
+ * Its first act after that is writing analog.status — therefore: remove the
+ * status file, start it, and wait for the file to appear (it PINGs the hook
+ * before that, so this also proves the hook answers and iface 10 is free). */
+static int start_daemon(int ms) {
+    char p[TGC_PATH_MAX];
+    unlink(real_path(p, sizeof p, STATUS));
     run("mkdir -p " ODJI "; setsid %s --daemon >" ODJI "/daemon.log 2>&1 &", DAEMON);
+    for (int t = 0; t < ms; t += 100) {
+        if (tgc_exists(real_path(p, sizeof p, STATUS))) return 1;
+        tgc_sleep_ms(100);
+    }
+    return 0;
+}
+
+/* Wait for a file's mtime to change (a scan finishing writes it). */
+static int wait_file_change(const char *path, long long since_ms, int ms) {
+    char p[TGC_PATH_MAX];
+    for (int t = 0; t < ms; t += 200) {
+        struct stat sb;
+        if (stat(real_path(p, sizeof p, path), &sb) == 0 &&
+            (long long)sb.st_mtime * 1000 > since_ms) return 1;
+        tgc_sleep_ms(200);
+    }
+    return 0;
 }
 
 /* ---- state --------------------------------------------------------------- */
@@ -137,8 +175,12 @@ typedef struct {
 static void read_state(state_t *st) {
     memset(st, 0, sizeof *st);
     read_line(SLOTFILE, st->slot, sizeof st->slot);
-    st->hook = run("%s ping >/dev/null 2>&1", USB3CTL) == 0;
     st->daemon = daemon_running();
+    /* iface 10 can be claimed by one process at a time, and the daemon holds
+     * it while it runs — so ping only when the daemon is not. A running
+     * daemon is itself proof the hook answers: it refuses to start without
+     * a successful PING. */
+    st->hook = st->daemon ? 1 : run("%s ping >/dev/null 2>&1", USB3CTL) == 0;
     st->signal_db = -110;
 
     char txt[1024], v[48];
@@ -147,7 +189,8 @@ static void read_state(state_t *st) {
     if (*status_get(txt, "signal_db", v, sizeof v)) st->signal_db = atoi(v);
 
     /* the canvas header has the newest numbers: magic,w,h,seq,mode,freq,
-     * signal_db,ant_sel,hsync_score (36 bytes, struct sdr_canvas_hdr) */
+     * signal_db,ant_sel,hsync_score, then reserved[7] (64 bytes,
+     * struct sdr_canvas_hdr) */
     char p[TGC_PATH_MAX];
     FILE *f = fopen(real_path(p, sizeof p, CANVAS), "rb");
     if (f) {
@@ -258,45 +301,75 @@ int main(void) {
                 else {
                     tg_ui_message(ui, "Tuning…", "the picture appears when sync locks");
                     tg_ui_present(ui);
-                    if (!st.daemon) { start_daemon(); usleep(400000); }
-                    char line[96];
-                    snprintf(line, sizeof line, "set-mode analog band %s ch %d freq %d",
-                             BAND_NAME[band], chan + 1, mhz);
-                    send_cmd(line);
-                    note = "Tuned";
+                    if (!st.daemon && !start_daemon(8000)) {
+                        note = "The daemon did not start";
+                        note_failed = 1;
+                    } else {
+                        char line[96];
+                        snprintf(line, sizeof line, "set-mode analog band %s ch %d freq %d",
+                                 BAND_NAME[band], chan + 1, mhz);
+                        send_cmd(line);
+                        note = "Tuned";
+                    }
                 }
             } else if (sel == I_SCAN) {
                 if (!st.hook) { note = "Load the hook first"; note_failed = 1; }
                 else {
                     tg_ui_message(ui, "Scanning…", "68 channels across every band");
                     tg_ui_present(ui);
-                    int rc = run("%s --scan-once all >" ODJI "/scan.log 2>&1", DAEMON);
-                    int f = 0, db = -110;
-                    int hit = rc == 0 && best_scan(&f, &db);
-                    if (f) {
-                        for (int i = 0; i < NBANDS; i++)
-                            for (int c = 0; c < 8; c++)
-                                if (BAND_FREQ[i][c] == f) { band = i; chan = c; }
-                        snprintf(scan_note, sizeof scan_note, "%s%d at %d MHz", hit ? "signal " : "strongest ", db, f);
-                        note = hit ? "Found a signal" : "Nothing strong";
-                        note_failed = !hit;
-                    } else {
-                        snprintf(scan_note, sizeof scan_note, "the scan failed");
-                        note = "Scan failed";
+                    /* iface 10 takes one owner, so the running daemon does the
+                     * sweep itself ("search all" in analog.cmd) and writes
+                     * scan-results.txt; we wait for that file to change. */
+                    if (!st.daemon && !start_daemon(8000)) {
+                        note = "The daemon did not start";
                         note_failed = 1;
+                    } else {
+                        char p[TGC_PATH_MAX];
+                        struct stat sb;
+                        long long since = stat(real_path(p, sizeof p, SCANTXT), &sb) == 0
+                                          ? (long long)sb.st_mtime * 1000 : 0;
+                        send_cmd("search all");
+                        if (!wait_file_change(SCANTXT, since, 40000)) {
+                            snprintf(scan_note, sizeof scan_note, "the scan timed out");
+                            note = "Scan timed out";
+                            note_failed = 1;
+                        } else {
+                            int f = 0, db = -110;
+                            int hit = best_scan(&f, &db);
+                            if (f) {
+                                for (int i = 0; i < NBANDS; i++)
+                                    for (int c = 0; c < 8; c++)
+                                        if (BAND_FREQ[i][c] == f) { band = i; chan = c; }
+                                snprintf(scan_note, sizeof scan_note, "%s%d dBm at %d MHz",
+                                         hit ? "signal " : "strongest ", db, f);
+                                note = hit ? "Found a signal" : "Nothing strong";
+                                note_failed = !hit;
+                            } else {
+                                snprintf(scan_note, sizeof scan_note, "no channels scanned");
+                                note = "Scan failed";
+                                note_failed = 1;
+                            }
+                        }
                     }
                 }
             } else if (sel == I_LINK) {
                 if (st.daemon) {
                     run("pkill -f '%s --daemon' 2>/dev/null", DAEMON);
-                    run("%s restore >/dev/null 2>&1", USB3CTL);
-                    note = "Stopped · digital restored";
+                    /* the daemon holds iface 10 until it exits: restore after */
+                    if (!daemon_gone(3000)) {
+                        note = "The daemon did not stop";
+                        note_failed = 1;
+                    } else {
+                        run("%s restore >/dev/null 2>&1", USB3CTL);
+                        note = "Stopped · digital restored";
+                    }
                 } else if (!st.hook) {
                     note = "Load the hook first";
                     note_failed = 1;
+                } else if (!start_daemon(8000)) {
+                    note = "The daemon did not start";
+                    note_failed = 1;
                 } else {
-                    start_daemon();
-                    usleep(400000);
                     note = "Receiving";
                 }
             }

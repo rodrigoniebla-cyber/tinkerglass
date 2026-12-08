@@ -41,11 +41,12 @@ test("manifest: builds the UI control screen and the display preload", () => {
 });
 
 test("canvas format: OSDR magic + 640x360 ARGB header matches the daemon", () => {
-  // Mirrors struct sdr_canvas_hdr in analog_view.c and s2_sdr_daemon.c.
-  const HDR_BYTES = 36;
+  // Mirrors struct sdr_canvas_hdr in analog_view.c and s2_sdr_daemon.c:
+  // 9 u32 fields then reserved[7] = 64 bytes, then 640x360 ARGB pixels.
+  const HDR_BYTES = 64;
   const W = 640, H = 360;
-  assert.equal(HDR_BYTES, 9 * 4, "header is 9 u32s");
-  assert.equal(HDR_BYTES + W * H * 4, 921636, "full canvas size");
+  assert.equal(HDR_BYTES, (9 + 7) * 4, "header is 16 u32s");
+  assert.equal(HDR_BYTES + W * H * 4, 921664, "full canvas size");
   const MAGIC = 0x5244534f;
   assert.equal(String.fromCharCode(
     MAGIC & 0xff, (MAGIC >>> 8) & 0xff, (MAGIC >>> 16) & 0xff, (MAGIC >>> 24) & 0xff),

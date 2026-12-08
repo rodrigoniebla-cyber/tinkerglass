@@ -18,7 +18,7 @@ is the tinkerglass front end for that:
 |---|---|
 | **Analog FPV** (menu) | opens the control screen: band, channel, Tune, Scan all bands, Start/Stop receive, live signal + sync |
 | `analog_bridge` (bin) | that control screen (`tg_ui` app); shells to the tools below |
-| `analog.so` (preload) | interposes `duss_hal_display_push_frame` in `dji_glasses` and blits the daemon's decoded 640×360 canvas 2× onto the stock frame buffer |
+| `analog.so` (preload) | in `dji_glasses`: finds the UI's 1920×1080 pixel surfaces and blits the daemon's decoded 640×360 canvas 2× onto them |
 
 ### Control screen
 
@@ -92,11 +92,12 @@ menu → analog_bridge (this mod)                    ← control screen (tg_ui)
         Sparrow2 die: volatile AP hook ↔ RXDFE → dump engine → SHARERAM → USB3
 ```
 
-`analog.so` (LD_PRELOAD into `dji_glasses`) reads `sdr-canvas.bin` on each
-frame the UI pushes, and blits it 2× centred into the 1920×1080 buffer when the
-canvas mode is analog or scan. It sizes-checks the mapping first, never
-suppresses a frame, and honors `/data/local/tmp/odji/sdr-view-off` as a kill
-switch.
+`analog.so` (LD_PRELOAD into `dji_glasses`) runs a worker thread: it finds the
+1920×1080 pixel surfaces the UI renders (exactly `1920*1080*4` rw
+dmabuf/ion/gralloc mappings in `/proc/self/maps`) and blits the canvas 2×
+centred into them when the canvas mode is analog or scan. Anything that is not
+an exact-size writable surface is never touched, and
+`/data/local/tmp/odji/sdr-view-off` is a kill switch.
 
 ## Safety
 
