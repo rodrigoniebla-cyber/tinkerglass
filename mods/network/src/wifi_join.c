@@ -170,14 +170,29 @@ typedef struct {
     char ifname[IFNAMSIZ], ip[INET_ADDRSTRLEN];
     long secs;
     long long got;
+    char router[INET_ADDRSTRLEN];   /* with internet: the DHCP router, "" without one */
+    char dns[96];                   /* with internet: the DHCP DNS servers, space-separated */
 } lease_t;
 
 /* the lease the script recorded; -1 when there is none or it is malformed */
 static int lease_read(lease_t *l) {
-    char p[NET_PATH_MAX], b[128];
+    char p[NET_PATH_MAX], b[320];
+    memset(l, 0, sizeof *l);
     sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
-    if (sys_read(p, b, sizeof b) <= 0 || sscanf(b, "%15s %15s %ld %lld", l->ifname, l->ip, &l->secs, &l->got) != 4 || l->secs <= 0)
-        return -1;
+    if (sys_read(p, b, sizeof b) <= 0) return -1;
+    char *nl = strchr(b, '\n');
+    if (nl) *nl = 0;
+    int used = 0;
+    if (sscanf(b, "%15s %15s %ld %lld %n", l->ifname, l->ip, &l->secs, &l->got, &used) != 4 || l->secs <= 0) return -1;
+    /* with internet, the script appends the DHCP router and its DNS servers on the same line */
+    char r[INET_ADDRSTRLEN] = "", d[96] = "";
+    if (used > 0 && b[used] && sscanf(b + used, "%15s %95[^\n]", r, d) >= 1 && strspn(r, "0123456789.") == strlen(r) && strchr(r, '.'))
+        snprintf(l->router, sizeof l->router, "%s", r);
+    if (l->router[0] && d[0]) {
+        size_t n = strlen(d);
+        while (n && d[n - 1] == ' ') d[--n] = 0;
+        snprintf(l->dns, sizeof l->dns, "%s", d);
+    }
     return 0;
 }
 
@@ -187,17 +202,18 @@ static int lease(const net_cfg_t *c, const char *ifname, char *ip, size_t ipn, c
     char self[NET_PATH_MAX], p[NET_PATH_MAX];
     if (self_path(self, sizeof self, err, n)) return -1;
     sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
-    unlink(p);
+    /* the dry run's udhcpc is not run: a lease the test wrote there stands in for the script's record */
+    if (!wifi_dry_run()) unlink(p);
     const char *argv[] = { TG_WIFI_BUSYBOX, "udhcpc", "-n", "-q", "-t", "4", "-T", "3", "-i", ifname, "-s", self, NULL };
     char out[256], what[96];
     int rc = sys_run_stoppable(argv, TG_WIFI_JOIN_DHCP_MS, out, sizeof out);
     lease_t l;
-    if (rc == 0 && wifi_dry_run()) {
-        snprintf(ip, ipn, "192.168.1.50");
-        return 0;
-    }
     if (rc == 0 && lease_read(&l) == 0 && !strcmp(l.ifname, ifname)) {
         snprintf(ip, ipn, "%s", l.ip);
+        return 0;
+    }
+    if (rc == 0 && wifi_dry_run()) {
+        snprintf(ip, ipn, "192.168.1.50");
         return 0;
     }
     snprintf(what, sizeof what, "getting a DHCP lease from \"%s\"", c->ssid);
@@ -262,5 +278,29 @@ int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n) {
                             c->ssid, band_name(c->band));
     }
     snprintf(a->ip, sizeof a->ip, "%s", ip);
+    if (c->internet) {
+        lease_t l;
+        if (lease_read(&l) == 0) {
+            snprintf(a->router, sizeof a->router, "%s", l.router);
+            snprintf(a->dns, sizeof a->dns, "%s", l.dns);
+        }
+        if (a->router[0] && iface_internet(ifname, a->router) < 0) a->router[0] = 0;
+        if (a->dns[0] && iface_dns(a->dns) < 0) a->dns[0] = 0;
+    }
     return 0;
+}
+
+/* The holder's half of the internet route: a renewal can hand out another router or DNS, and the default
+ * route must follow it. Reads the lease record; a changed router replaces the route, and the caller
+ * publishes the state again. Returns 1 when the router changed. */
+int join_internet_sync(const char *ifname, char *router, size_t rn, char *dns, size_t dn) {
+    lease_t l;
+    if (lease_read(&l) || !l.router[0]) return 0;
+    int changed = strcmp(router, l.router) != 0;
+    if (changed && iface_internet(ifname, l.router) < 0) return 0;
+    /* a renewal can hand out other DNS servers too: netd keeps the latest */
+    if (strcmp(dns, l.dns) != 0 && iface_dns(l.dns) < 0) return 0;
+    snprintf(router, rn, "%s", l.router);
+    snprintf(dns, dn, "%s", l.dns);
+    return changed;
 }

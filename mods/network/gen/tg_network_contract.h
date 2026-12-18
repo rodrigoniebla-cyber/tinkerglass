@@ -14,6 +14,8 @@
 #define TG_WIFI_MODULE_DEP "/system/lib/modules/cfg80211.ko"
 #define TG_WIFI_INSMOD "/system/bin/insmod"
 #define TG_WIFI_IP "/system/bin/ip"
+#define TG_WIFI_NDC "/system/bin/ndc"
+#define TG_WIFI_DNS_NETID 0
 #define TG_WIFI_HOSTAPD "/system/bin/hostapd"
 #define TG_WIFI_HOSTAPD_CLI "/system/bin/hostapd_cli"
 #define TG_WIFI_WPA_SUPPLICANT "/system/bin/wpa_supplicant"
@@ -34,6 +36,7 @@
 #define TG_WIFI_AP_WAIT_MS 5000
 #define TG_WIFI_JOIN_ASSOC_MS 20000
 #define TG_WIFI_JOIN_DHCP_MS 15000
+#define TG_WIFI_INTERNET_METRIC 600
 #define TG_WIFI_DHCP_RETRY_MS 10000
 #define TG_WIFI_CMD_MS 5000
 #define TG_WIFI_DOWN_MS 700

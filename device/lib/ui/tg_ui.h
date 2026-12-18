@@ -171,9 +171,11 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s);
 /* A list under the selected row of the last tg_ui_pane; returns the chosen index, -1 on Back, -2 on exit. */
 int tg_ui_dropdown(tg_ui *ui, const char *title, const char *const *options, int n, int current);
 /* A modal with all of `text`, wrapped, under `title`; Up and Down scroll, OK or Back closes it. `level` colours the
- * title like a log row (0 plain, 1 warning, 2 error). 0 when closed, -1 on exit. */
+ * title like a log row (0 plain, 1 warning, 2 error). '\n' breaks a line, an empty one a paragraph. 0 when closed,
+ * -1 on exit. */
 int tg_ui_detail(tg_ui *ui, const char *title, const char *text, int level);
-/* A modal over the last screen: 1 for `ok`, 0 for `alt` (or Back), -1 on exit. */
+/* A modal over the last screen: 1 for `ok`, 0 for `alt` (or Back), -1 on exit. `text` is at most three lines,
+ * wrapped; '\n' breaks a line too, but the height is fixed, so keep it to a paragraph. */
 int tg_ui_dialog(tg_ui *ui, const char *title, const char *text, const char *ok, const char *alt, int danger);
 
 #endif

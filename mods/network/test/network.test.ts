@@ -449,6 +449,70 @@ test("udhcpc's script: a lease that cannot be recorded fails the event (the hold
   assert.deepEqual(driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600" }, "dhcp", "bound"), ["rc=1"]);
 });
 
+test("internet: off by default, the join records no router or DNS and sets no default route", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\n" });
+  driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600", router: "192.168.1.1", dns: "192.168.1.1 8.8.8.8" }, "dhcp", "bound");
+  const [ifname, ip, secs, got, ...rest] = file(e, "dhcp.lease").trim().split(" ");
+  assert.deepEqual([ifname, ip, secs], ["wlan0", "192.168.1.50", "3600"]);
+  assert.match(got, /^\d+$/);
+  assert.deepEqual(rest, [], "no router or DNS recorded without internet");
+  assert.ok(!commands(e).some((l) => l.includes("route")), "no route set without internet");
+});
+
+test("internet: on, the join records router and DNS, and the bring-up sets the DHCP router as the default route", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5180\n");
+  driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600", router: "192.168.1.1", dns: "192.168.1.1 8.8.8.8" }, "dhcp", "bound");
+  assert.match(file(e, "dhcp.lease"), /^wlan0 192\.168\.1\.50 3600 \d+ 192\.168\.1\.1 192\.168\.1\.1 8\.8\.8\.8\n$/);
+  assert.ok(!commands(e).some((l) => l.includes("route")), "the script only records; join_up sets the route");
+  // the lease the script recorded is what the join reads back for its route
+  assert.match(drive(e, "up")[0], /^rc=0 /);
+  assert.ok(commands(e).includes(`/system/bin/ip route add default via 192.168.1.1 dev wlan0 metric ${contract.wifi.internet_metric}`),
+    commands(e).join("\n"));
+  // and the DNS servers to netd's resolver (the goggles have no resolv.conf)
+  assert.ok(commands(e).includes("/system/bin/ndc resolver setnetdns 0  192.168.1.1 8.8.8.8"), commands(e).join("\n"));
+  // and taking the link down removes both
+  drive(e, "down");
+  assert.ok(commands(e).includes("/system/bin/ip route del default dev wlan0"), commands(e).join("\n"));
+  assert.ok(commands(e).includes("/system/bin/ndc resolver clearnetdns 0"), commands(e).join("\n"));
+});
+
+test("internet: a join with it on sets the route from the lease and publishes router and DNS; down removes it", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5180\n");
+  // the dry run's join does not run udhcpc, so its lease (with the router and DNS the script records) is
+  // written here before the bring-up reads it
+  writeFileSync(join(e.run, "dhcp.lease"), `wlan0 192.168.1.50 3600 ${monoMs()} 192.168.1.1 192.168.1.1 8.8.8.8\n`);
+  const up = cli(e, "up");
+  assert.equal(up.code, 0, up.err);
+  const st = fields(readFileSync(stateFile(e), "utf8"));
+  assert.equal(st.router, "192.168.1.1");
+  assert.equal(st.dns, "192.168.1.1 8.8.8.8");
+  assert.ok(commands(e).some((l) => l === `/system/bin/ip route add default via 192.168.1.1 dev wlan0 metric ${contract.wifi.internet_metric}`),
+    commands(e).join("\n"));
+  assert.ok(commands(e).some((l) => l === "/system/bin/ndc resolver setnetdns 0  192.168.1.1 8.8.8.8"), commands(e).join("\n"));
+  // down removes the default route on the interface and the resolver's servers
+  const down = cli(e, "down");
+  assert.equal(down.code, 0, down.err);
+  assert.ok(commands(e).some((l) => l === "/system/bin/ip route del default dev wlan0"), commands(e).join("\n"));
+  assert.ok(commands(e).some((l) => l === "/system/bin/ndc resolver clearnetdns 0"), commands(e).join("\n"));
+});
+
+test("internet: a join with it on and no router in the lease still comes up, without router or DNS in the state", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5180\n");
+  writeFileSync(join(e.run, "dhcp.lease"), `wlan0 192.168.1.50 3600 ${monoMs()}\n`);
+  const up = cli(e, "up");
+  assert.equal(up.code, 0, up.err);
+  const st = fields(readFileSync(stateFile(e), "utf8"));
+  assert.equal(st.state, "up");
+  assert.equal(st.router, undefined);
+  assert.equal(st.dns, undefined);
+  assert.ok(!commands(e).some((l) => l.includes("route")), "no route without a router");
+  assert.ok(!commands(e).some((l) => l.includes("setnetdns")), "no DNS without a router");
+  cli(e, "down");
+});
+
 /** CLOCK_BOOTTIME in ms, the clock the program records leases on */
 const monoMs = () => Number(execFileSync(BIN, ["now"], { encoding: "utf8" }));
 

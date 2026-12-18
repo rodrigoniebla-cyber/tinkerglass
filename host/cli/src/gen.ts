@@ -8,6 +8,7 @@ import { validateModContractSchema } from "../../core/src/schema.ts";
 import { parse, valid } from "semver";
 import device from "../../../contract/device.json" with { type: "json" };
 import firmware from "../../../contract/firmware.json" with { type: "json" };
+import proxy from "../../../contract/mod-proxy.json" with { type: "json" };
 
 export const HEADER_PATH = "device/sdk/tg_contract.h";
 
@@ -28,8 +29,19 @@ export function genHeader(): string {
     `#define TG_SDK_PATCH ${sdk.patch}`,
     `#define TG_SDK_VERSION ${str(device.sdk)}`,
     `#define TG_INDEX_FORMAT ${device.index_format}`,
+    `#define TG_PLATFORM ${str(device.platform)}`,
     "",
   ];
+  // a mod on the goggles checks its manifests' `sdk` and `platforms` itself: the public proxy, and
+  // the matrix as pairs of the build string the goggles report (ro.dji.build.version) and the
+  // formal version the manifests' platforms name, without the leading zeros SemVer forbids
+  const builds = Object.entries(firmware.firmware as Record<string, { build?: string }>)
+    .filter(([, f]) => f.build)
+    .flatMap(([formal, f]) => [str(f.build!), str(formal.split(".").map((part) => String(Number(part))).join("."))]);
+  L.push(`#define TG_MOD_PROXY ${str(proxy.public_url)}`);
+  L.push(`#define TG_FIRMWARE_BUILDS_COUNT ${builds.length}`);
+  L.push(`#define TG_FIRMWARE_BUILDS { ${builds.join(", ")} }`);
+  L.push("");
   for (const [k, v] of Object.entries(device.paths)) L.push(`#define TG_PATH_${up(k)} ${str(v)}`);
   L.push("");
   for (const [k, v] of Object.entries(device.files)) if (!k.startsWith("$")) L.push(`#define TG_FILE_${up(k)} ${str(v)}`);

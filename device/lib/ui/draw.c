@@ -1128,23 +1128,26 @@ static int wrap_lines(tg_ui *ui, int font, const char *text, int max_w, char out
     int lines = 0;
     const char *p = text;
     while (p && *p && lines < 3) {
-        int take = (int)strlen(p);
+        if (*p == '\n') { out[lines++][0] = 0; p++; continue; }
+        const char *nl = strchr(p, '\n');
+        int avail = nl ? (int)(nl - p) : (int)strlen(p);
+        int take = avail > 159 ? 159 : avail;
         char buf[160];
         for (;;) {
-            if (take > 159) take = 159;
             memcpy(buf, p, (size_t)take);
             buf[take] = 0;
-            char *sp = strrchr(buf, ' ');
             if (tg_ui_text_width(ui, font, buf) <= max_w) break;
+            char *sp = strrchr(buf, ' ');
             if (!sp) { if (take > 1) take--; else break; continue; }
             take = (int)(sp - buf);
             if (take <= 0) break;
         }
-        memcpy(out[lines], buf, (size_t)take + 1);
+        memcpy(out[lines], p, (size_t)take);
         out[lines][take] = 0;
+        lines++;
         p += take;
         while (*p == ' ') p++;
-        lines++;
+        if (*p == '\n') p++;
     }
     *n = lines;
     return lines;
@@ -1222,13 +1225,18 @@ static int fit_bytes(tg_ui *ui, int font, const char *text, int len, int max_w) 
     return one;
 }
 
-/* All of text, wrapped at spaces where it can and anywhere where it cannot; start[i] and len[i] are
- * line i's bytes. Returns the line count, DETAIL_LINES at most. */
+/* All of text, wrapped at spaces where it can and anywhere where it cannot, and broken at its own
+ * newlines (a paragraph keeps its empty lines); start[i] and len[i] are line i's bytes. Returns the
+ * line count, DETAIL_LINES at most. */
 static int wrap_all(tg_ui *ui, int font, const char *text, int max_w, int *start, int *len) {
     int n = 0, at = 0, total = (int)strlen(text);
     while (at < total && n < DETAIL_LINES) {
-        int take = fit_bytes(ui, font, text + at, total - at, max_w);
-        if (at + take < total) {
+        if (text[at] == '\n') { start[n] = at; len[n++] = 0; at++; continue; }
+        int room = total - at;
+        const char *nl = memchr(text + at, '\n', (size_t)room);
+        int para = nl ? (int)(nl - (text + at)) : room;
+        int take = fit_bytes(ui, font, text + at, para, max_w);
+        if (take < para) {
             int sp = take;
             while (sp > 1 && text[at + sp] != ' ') sp--;
             if (text[at + sp] == ' ' && sp > 0) take = sp;
@@ -1237,6 +1245,7 @@ static int wrap_all(tg_ui *ui, int font, const char *text, int max_w, int *start
         len[n++] = take;
         at += take;
         while (at < total && text[at] == ' ') at++;
+        if (at < total && text[at] == '\n') at++;   /* this line's break; a blank line is the next one */
     }
     return n;
 }

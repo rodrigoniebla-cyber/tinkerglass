@@ -24,14 +24,22 @@ static void lease_drop(void) {
     unlink(p);
 }
 
-/* the lease udhcpc reports (its `lease` seconds); -1 without one: a lease with no recorded end is never renewed */
-static int lease_record(const char *ifname, const char *ip) {
-    char p[NET_PATH_MAX], b[128];
+/* the lease udhcpc reports (its `lease` seconds) and, with internet, its router and DNS servers (udhcpc's
+ * `router` and `dns`, space-separated); -1 without a lease: a lease with no recorded end is never renewed */
+static int lease_record(const char *ifname, const char *ip, int internet) {
+    char p[NET_PATH_MAX], b[320];
     const char *secs = getenv("lease");
     long s = secs ? atol(secs) : 0;
     if (s <= 0) return -1;
     sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
-    int k = snprintf(b, sizeof b, "%s %s %ld %lld\n", ifname, ip, s, sys_ms());
+    int k = snprintf(b, sizeof b, "%s %s %ld %lld", ifname, ip, s, sys_ms());
+    if (internet) {
+        const char *router = getenv("router"), *dns = getenv("dns");
+        int e = snprintf(b + k, sizeof b - (size_t)k, " %s %s", router ? router : "", dns ? dns : "");
+        if (e < 0 || (size_t)e >= sizeof b - (size_t)k) return -1;
+        k += e;
+    }
+    k += snprintf(b + k, sizeof b - (size_t)k, "\n");
     return k > 0 && (size_t)k < sizeof b ? sys_publish(p, 0644, b, (size_t)k, 0) : -1;
 }
 
@@ -53,14 +61,17 @@ int wifi_dhcp_event(int argc, char **argv) {
     }
     const char *ip = getenv("ip");
     if (!ip || !*ip) return 1;
+    net_cfg_t cfg;
+    net_config(&cfg);
+    const int internet = cfg.mode == NET_JOIN && cfg.internet;
     char now[INET_ADDRSTRLEN];
     int prefix = prefix_len(getenv("mask"));
     if (!wifi_dry_run() && iface_addr(ifname, now, sizeof now) == 0 && !strcmp(now, ip) && iface_prefix(ifname) == prefix)
-        return lease_record(ifname, ip) ? 1 : 0;
+        return lease_record(ifname, ip, internet) ? 1 : 0;
     lease_drop();
     if (iface_flush(ifname, NULL, 0)) return 1;
     char cidr[64];
     snprintf(cidr, sizeof cidr, "%s/%d", ip, prefix);
     if (iface_add(ifname, cidr, NULL, 0)) return 1;
-    return lease_record(ifname, ip) ? 1 : 0;
+    return lease_record(ifname, ip, internet) ? 1 : 0;
 }
