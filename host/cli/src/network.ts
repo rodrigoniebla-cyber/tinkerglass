@@ -31,6 +31,7 @@ export function networkChanges(flags: Map<string, string | true>, pos: string[] 
       case "band": out.band = bandOf(v)!; break;
       case "channel": out.channel = Number(v); break;
       case "hotspot_5g": out.hotspot_5g = ["1", "on", "true"].includes(v); break;
+      case "internet": out.internet = ["1", "on", "true"].includes(v); break;
       case "channel_5g": out.channel_5g = v; out.hotspot_5g ??= true; break;
       default: out[field] = v;
     }
@@ -66,6 +67,7 @@ export function networkText(n: Network, showPsk: boolean): string {
     `hot. pass: ${showPsk ? (n.ap_psk || "(none: an open network)") : PSK[pskState(n.ap_psk)]}`,
     `channel:   ${apChannel(n)} (${n.hotspot_5g ? "5 GHz, --channel_5g" : "2.4 GHz, --channel"}, hotspot only)`,
     `band:      ${BAND[n.band]}`,
+    `internet:  ${n.internet ? "on: the joined network's router and DNS for every program (the Marketplace needs it)" : "off: the link reaches only the goggles' own address"}`,
     `country:   ${n.country || FALLBACK_COUNTRY} (5 GHz hotspot; --country=CC overrides)`,
   ];
   lines.push(`address:   ${n.mode === "hotspot" ? AP_ADDRESS : "given by the network's DHCP"}`);
@@ -83,4 +85,4 @@ export function networkJson(n: Network, showPsk: boolean) {
   return { ...rest, pskState: pskState(ap_psk), ...(showPsk ? { psk, ap_psk } : {}), address: n.mode === "hotspot" ? AP_ADDRESS : null, problems: problems(n) };
 }
 
-export const NETWORK_USAGE = `tg network [--mode=${MODES.join("|")}] [--ssid=JOIN_NAME] [--psk=JOIN_PASSWORD] [--ap_ssid=HOTSPOT_NAME] [--ap_psk=HOTSPOT_PASSWORD] [--hotspot_5g=on|off] [--channel=${LIMITS.channelMin}..${LIMITS.channelMax}] [--channel_5g=${CHANNELS_5G.join("|")}] [--band=${BANDS.join("|")}] [--country=CC] [--show-psk]`;
+export const NETWORK_USAGE = `tg network [--mode=${MODES.join("|")}] [--ssid=JOIN_NAME] [--psk=JOIN_PASSWORD] [--ap_ssid=HOTSPOT_NAME] [--ap_psk=HOTSPOT_PASSWORD] [--hotspot_5g=on|off] [--channel=${LIMITS.channelMin}..${LIMITS.channelMax}] [--channel_5g=${CHANNELS_5G.join("|")}] [--band=${BANDS.join("|")}] [--internet=on|off] [--country=CC] [--show-psk]`;

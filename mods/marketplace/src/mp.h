@@ -79,6 +79,8 @@ int mp_write(const char *path, const void *data, size_t len, int mode);
 int mp_mkdirs(const char *path, int mode);
 int mp_rm_rf(const char *path);
 int mp_copy(const char *from, const char *to, int mode);
+/* The bytes a tree's regular files hold: an archive's unpacked size. */
+int mp_tree_bytes(const char *path, long long *total);
 int mp_sha256_file(const char *path, char hex[65], long long *size);
 void mp_sha256_hex(const void *data, size_t len, char hex[65]);
 int mp_exists(const char *path);

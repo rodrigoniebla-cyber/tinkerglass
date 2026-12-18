@@ -50,7 +50,7 @@ test("the manifest is a schema 3 mod with a menu entry, a Home row and its CA bu
   assert.equal(MANIFEST.id, "marketplace");
   assert.equal(MANIFEST.schema, 3);
   assert.equal(MANIFEST.name, "Marketplace");
-  assert.deepEqual(MANIFEST.requires, { network: ">=0.3.0 <1.0.0" });
+  assert.deepEqual(MANIFEST.requires, { network: ">=0.4.0 <1.0.0" });
   assert.deepEqual(MANIFEST.assets, ["assets/ca.pem"]);
   assert.equal(MANIFEST.build!.bins!.marketplace.use?.[0], "ui");
   assert.equal(MANIFEST.menu!.length, 1);
@@ -121,7 +121,7 @@ function installedTree(mods: { id: string; version: string; kind?: string; sha?:
     add(`mods/${m.id}/bin/${m.id}`, `bin ${m.version}`, "0755", "exec");
     const meta = { schema: 1, source: m.src && m.src !== "local" ? m.src : `https://github.com/tinkerglass-org/tinkerglass-mod-${m.id}`,
       tag: `v${m.version}`, releaseId: 1, assetId: 2, sha256: m.sha ?? "0".repeat(64),
-      mod: { schema: 1, sdk: "1.4.0", manifest: { schema: 3, sdk: "^1.4.0", id: m.id, name: m.id, version: m.version, summary: "x",
+      mod: { schema: 1, sdk: "1.5.0", manifest: { schema: 3, sdk: "^1.5.0", id: m.id, name: m.id, version: m.version, summary: "x",
         platforms: { zv902: "1.0.1600" }, requires: m.requires, conflicts: m.conflicts,
         build: { preload: { src: ["x.c"] }, bins: { [m.id]: { src: ["x.c"] } } } } } };
     add(`mods/${m.id}/release.json`, JSON.stringify(meta) + "\n", "0644", "file");
@@ -143,7 +143,7 @@ function installedTree(mods: { id: string; version: string; kind?: string; sha?:
   const sorted = Object.keys(files).sort((a, b) => a.localeCompare(b));
   const id = sha(sorted.map((p) => `${p} ${sha(files[p].data)}\n`).join("")).slice(0, 8);
   const version = "0.5.0-dev-test";
-  const lines = ["tinkerglass-index 1", `version ${version}`, `id ${id}`, "sdk 1.4.0",
+  const lines = ["tinkerglass-index 1", `version ${version}`, `id ${id}`, "sdk 1.5.0",
     ...sorted.map((p) => `file ${p} ${files[p].mode} ${files[p].label} ${sha(files[p].data)} ${files[p].data.length}`),
     "preload lib/loader.so", "preload core/display.so", "preload core/menu.so",
     ...mods.map((m) => `mod ${m.id} ${m.version} ${m.kind ?? "mod"}`),
@@ -182,7 +182,7 @@ function listing(specs: VariantSpec[]): string {
     const tag = s.tag ?? `v${s.version}`;
     let rel = repo.releases.find((r) => r.tag === tag);
     if (!rel) repo.releases.push(rel = { tag, releaseId: 1000 + repo.releases.length, mods: {} });
-    const manifest = { schema: 3, sdk: s.sdk ?? "^1.4.0", id: s.id, name: s.id[0].toUpperCase() + s.id.slice(1), version: s.version, summary: s.summary ?? "a test mod",
+    const manifest = { schema: 3, sdk: s.sdk ?? "^1.5.0", id: s.id, name: s.id[0].toUpperCase() + s.id.slice(1), version: s.version, summary: s.summary ?? "a test mod",
       platforms: { zv902: s.firmware ?? "1.0.1600" }, maturity: "beta", requires: s.requires, conflicts: s.conflicts,
       build: { preload: { src: ["x.c"] }, bins: { [s.id]: { src: ["x.c"] } } } };
     (rel.mods[s.id] ??= []).push({ assetId: 5000 + specs.indexOf(s), sha256: sha(`${s.id}@${s.version}`), size: s.size ?? 4096, manifest, ...(s.yanked ? { yanked: "malicious" } : {}) });
@@ -243,7 +243,7 @@ test("reading the installed set: index, mods, each mod's requirements and digest
     { id: "network", version: "0.4.0", sha: "b".repeat(64), src: "https://github.com/tinkerglass-org/tinkerglass-mod-network" },
   ]);
   const [out] = run([...root(), "installed"]);
-  assert.match(out[0], /^version 0\.5\.0-dev-test id [0-9a-f]{8} sdk 1\.4\.0 rc boot\.rc ram 0$/);
+  assert.match(out[0], /^version 0\.5\.0-dev-test id [0-9a-f]{8} sdk 1\.5\.0 rc boot\.rc ram 0$/);
   const mods = out.filter((l) => l.startsWith("mod\t")).map((l) => l.split("\t"));
   assert.deepEqual(mods.map((m) => [m[1], m[2], m[3]]), [["core.display", "1.1.0", "core"], ["alpha", "0.1.0", "mod"], ["network", "0.4.0", "mod"]]);
   const alpha = mods.find((m) => m[1] === "alpha")!;
@@ -332,7 +332,7 @@ test("the plan file round-trips", () => {
 /** A release archive the way a host's `tg mod pack` writes one (host/core/src/mod/release.ts). */
 function makeRelease(id: string, version: string, opts: { sdk?: string; panel?: boolean; tamper?: (files: Map<string, Uint8Array>, meta: any) => void; sdkMeta?: string; drop?: string[] } = {}) {
   const manifest = validateManifest({
-    schema: 3, sdk: "^1.4.0", id, name: id[0].toUpperCase() + id.slice(1), version, summary: "a test mod", description: "A test mod for the marketplace's own tests.",
+    schema: 3, sdk: "^1.5.0", id, name: id[0].toUpperCase() + id.slice(1), version, summary: "a test mod", description: "A test mod for the marketplace's own tests.",
     platforms: { zv902: "1.0.1600" }, maturity: "beta", assets: ["assets/*"],
     build: { preload: { src: ["x.c"] }, bins: { [id]: { src: ["x.c"] } } },
     menu: [{ label: id[0].toUpperCase() + id.slice(1), subtitle: "test", run: id, priority: 210, kind: "toggle", state: `${id}/${id}.state` }],
@@ -348,7 +348,7 @@ function makeRelease(id: string, version: string, opts: { sdk?: string; panel?: 
   ]);
   const metaFiles = [...files].map(([path, data]) => ({ path, size: data.length, sha256: sha(data), mode: path.includes("/bin/") ? "0755" : "0644", label: path.endsWith(".so") ? "lib" : path.includes("/bin/") ? "exec" : "file" }));
   const panel = new Map<string, Uint8Array>([["index.html", strToU8("<html></html>")]]);
-  const meta: any = { schema: 1, sdk: opts.sdkMeta ?? "1.4.0", manifest: { ...manifest, ...(opts.sdk ? { sdk: opts.sdk } : {}) }, files: metaFiles,
+  const meta: any = { schema: 1, sdk: opts.sdkMeta ?? "1.5.0", manifest: { ...manifest, ...(opts.sdk ? { sdk: opts.sdk } : {}) }, files: metaFiles,
     ...(opts.panel ? { panel: { entry: "index.html", files: [...panel].map(([path, data]) => ({ path, size: data.length, sha256: sha(data) })) } } : {}) };
   opts.tamper?.(files, meta);
   const entries: Record<string, Uint8Array> = { "release.json": strToU8(JSON.stringify(meta)) };
@@ -370,10 +370,10 @@ test("a release: release.json checked, every file checked against it, the archiv
   const ok = unpack("rel-ok", makeRelease("probe", "1.0.0"));
   const [out, errs] = [run(["release", ok.dir, "probe", "1.0.0"])[0], run(["release", ok.dir, "probe", "1.0.0"])];
   assert.equal(errs.length, 1);
-  assert.match(out[0], /^ok probe 1\.0\.0 sdk 1\.4\.0 files 4 panel 0$/);
+  assert.match(out[0], /^ok probe 1\.0\.0 sdk 1\.5\.0 files 4 panel 0$/);
   assert.match(out[1], /^f mods\/probe\/probe\.so 0644 lib \d+ [0-9a-f]{8}$/);
   assert.match(out[2], /^f mods\/probe\/bin\/probe 0755 exec \d+ [0-9a-f]{8}$/);
-  assert.match(out.find((l) => l.startsWith("meta "))!, /^meta \{"schema":1,"source":"","tag":"","releaseId":0,"assetId":0,"sha256":"","mod":\{"schema":1,"sdk":"1\.4\.0",/);
+  assert.match(out.find((l) => l.startsWith("meta "))!, /^meta \{"schema":1,"source":"","tag":"","releaseId":0,"assetId":0,"sha256":"","mod":\{"schema":1,"sdk":"1\.5\.0",/);
   // another mod or version is refused
   assert.deepEqual(run(["release", ok.dir, "other", ""])[0], ["err the archive holds another mod"]);
   assert.deepEqual(run(["release", ok.dir, "probe", "2.0.0"])[0], ["err the archive holds another version"]);
@@ -397,11 +397,11 @@ test("a release: release.json checked, every file checked against it, the archiv
   const noPanel = unpack("rel-nopanel", makeRelease("probe", "1.0.0", { tamper: (_f, meta) => { meta.manifest.web = { panel: "index.html" }; } }));
   assert.deepEqual(run(["release", noPanel.dir, "probe", "1.0.0"])[0], ["err the release's panel does not match its manifest"]);
   const panelOk = unpack("rel-panel", makeRelease("probe", "1.0.0", { tamper: (_f, meta) => { meta.manifest.web = { panel: "index.html" }; }, panel: true }));
-  assert.match(run(["release", panelOk.dir, "probe", "1.0.0"])[0][0], /^ok probe 1\.0\.0 sdk 1\.4\.0 files 4 panel 1$/);
+  assert.match(run(["release", panelOk.dir, "probe", "1.0.0"])[0][0], /^ok probe 1\.0\.0 sdk 1\.5\.0 files 4 panel 1$/);
   // SDK: another major, or newer than the runtime
   const major = unpack("rel-major", makeRelease("probe", "1.0.0", { sdkMeta: "2.0.0" }));
   assert.deepEqual(run(["release", major.dir, "probe", "1.0.0"])[0], ["err the release was built for another SDK"]);
-  const newer = unpack("rel-newer", makeRelease("probe", "1.0.0", { sdkMeta: "1.5.0" }));
+  const newer = unpack("rel-newer", makeRelease("probe", "1.0.0", { sdkMeta: "1.6.0" }));
   assert.deepEqual(run(["release", newer.dir, "probe", "1.0.0"])[0], ["err the release was built for another SDK"]);
 });
 
@@ -483,4 +483,40 @@ test("a kept mod's menu lines stay and the new lines sort around them; the file 
   assert.equal(menu[1], "alpha.0\t200\talpha\t\t\tmods/alpha/bin/alpha\t\tapp\t");
   // the kept mod's settings block is the installed one, byte for byte
   assert.match(readFileSync(join(stage, "settings"), "utf8"), /\nmod\talpha\talpha\nopen\talpha\talpha\.0\talpha\n/);
+});
+
+test("an updated mod keeps its preload and its dir: the release replaces the files, not its place in the index", () => {
+  installedTree([
+    { id: "core.display", version: "1.1.0", kind: "core" },
+    { id: "alpha", version: "0.1.0", sha: "a".repeat(64), src: "https://github.com/tinkerglass-org/tinkerglass-mod-alpha" },
+  ]);
+  const { dir } = unpack("stage-upd", makeRelease("alpha", "0.2.0"));
+  const stage = join(UPLOADS, "s3");
+  rmSync(stage, { recursive: true, force: true });
+  run(["stage", stage, "", dir]);
+  const index = readFileSync(join(stage, "index"), "utf8").trimEnd().split("\n");
+  assert.ok(index.includes("preload mods/alpha/alpha.so"), "an updated mod is still preloaded (it would not load otherwise)");
+  assert.ok(index.includes("dir alpha"), "tgd makes the updated mod's run and data dirs from the index");
+  assert.ok(index.includes("mod alpha 0.2.0 mod"));
+  assert.deepEqual(index.filter((l) => l.startsWith("dir ")), ["dir display", "dir alpha"]);
+  // and a release that drops the preload (no library, the manifest without build.preload) is not preloaded
+  const plain = unpack("stage-upd2", makeRelease("alpha", "0.3.0", { tamper: (files, meta) => {
+    delete meta.manifest.build.preload;
+    files.delete("mods/alpha/alpha.so");
+    meta.files = meta.files.filter((f: { path: string }) => !f.path.endsWith(".so"));
+  } }));
+  const stage2 = join(UPLOADS, "s4");
+  rmSync(stage2, { recursive: true, force: true });
+  run(["stage", stage2, "", plain.dir]);
+  const index2 = readFileSync(join(stage2, "index"), "utf8").trimEnd().split("\n");
+  assert.ok(!index2.includes("preload mods/alpha/alpha.so"));
+});
+
+test("an archive that unpacks past the contract's limit is refused, and its files go", () => {
+  // busybox unzip writes whatever the archive declares: the size is checked after it runs
+  const big = new Uint8Array(64 * 1024 * 1024 + 1);
+  const zip = zipSync({ "huge.bin": big });
+  const { dir, res } = unpack("too-big", zip);
+  assert.match(res![0], /^err the archive unpacks past 64 MB$/);
+  assert.throws(() => readFileSync(join(dir, "huge.bin")), /ENOENT/, "the refused unpack leaves nothing behind");
 });

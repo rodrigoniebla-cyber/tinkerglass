@@ -1,6 +1,6 @@
 {
   "schema": 3,
-  "sdk": "^1.4.0",
+  "sdk": "^1.5.0",
   "id": "marketplace",
   "name": "Marketplace",
   "version": "0.1.0",
@@ -14,7 +14,7 @@
   "platforms": { "zv902": "1.0.1600" },
   "default": false,
   "maturity": "beta",
-  "requires": { "network": ">=0.3.0 <1.0.0" },
+  "requires": { "network": ">=0.4.0 <1.0.0" },
   "capabilities": [
     "reaches the mod proxy over HTTPS through the Network mod's joined link, with the proxy's CA bundle shipped in the mod",
     "reads the proxy's catalog and saves it, so the page opens without the network",

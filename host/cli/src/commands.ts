@@ -652,7 +652,7 @@ register("config", {
     }
     const showAll = shows(a, "show-secrets");
     if (mod === "network") {
-      const enums = Object.entries(values).filter(([k]) => ["mode", "band", "channel_5g", "hotspot_5g", "country"].includes(k));
+      const enums = Object.entries(values).filter(([k]) => ["mode", "band", "channel_5g", "hotspot_5g", "internet", "country"].includes(k));
       if (values.channel_5g === "off") delete values.channel_5g;
       Object.assign(values, toConfig(networkChanges(new Map(enums))));
     }

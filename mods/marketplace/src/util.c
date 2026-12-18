@@ -168,6 +168,31 @@ int mp_rm_rf(const char *path) {
     return rc;
 }
 
+/* The bytes a directory tree holds, regular files only: an archive's unpacked size. */
+static int tree_bytes_at(const char *path, long long *total) {
+    struct stat st;
+    if (lstat(path, &st) < 0) return -1;
+    if (S_ISREG(st.st_mode)) { *total += st.st_size; return 0; }
+    if (!S_ISDIR(st.st_mode)) return 0;
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    struct dirent *e;
+    int rc = 0;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char p[MP_PATH];
+        snprintf(p, sizeof p, "%s/%s", path, e->d_name);
+        if (tree_bytes_at(p, total) < 0) rc = -1;
+    }
+    closedir(d);
+    return rc;
+}
+
+int mp_tree_bytes(const char *path, long long *total) {
+    *total = 0;
+    return tree_bytes_at(path, total);
+}
+
 int mp_copy(const char *from, const char *to, int mode) {
     int in = open(from, O_RDONLY | O_CLOEXEC);
     if (in < 0) return -1;

@@ -187,6 +187,9 @@ static const char *unzip_path(int *applet) {
     return TG_ZIP_UNZIP;
 }
 
+/* busybox unzip writes what the archive says, so its size is the archive's own claim, not the plan's
+ * (release.json is checked afterwards, and only the files it lists stay). The limit comes from the
+ * mod's contract: an archive that unpacks past it is refused and the directory removed. */
 int mp_zip_extract(const char *zip, const char *dir, char *err, size_t n) {
     if (mp_mkdirs(dir, 0755) < 0) { snprintf(err, n, "cannot create %s: %s", dir, strerror(errno)); return -1; }
     pid_t pid = fork();
@@ -202,6 +205,14 @@ int mp_zip_extract(const char *zip, const char *dir, char *err, size_t n) {
     }
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    {
+        long long total = 0;
+        if (mp_tree_bytes(dir, &total) == 0 && total > (long long)TG_INSTALL_MAX_UNPACKED_BYTES) {
+            mp_rm_rf(dir);
+            snprintf(err, n, "the archive unpacks past %lld MB", (long long)TG_INSTALL_MAX_UNPACKED_BYTES / (1024 * 1024));
+            return -1;
+        }
+    }
     if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
         snprintf(err, n, "the archive could not be unpacked");
         return -1;

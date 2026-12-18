@@ -6,10 +6,34 @@ Newest first.
 
 ## Unreleased
 
+### Added
+
+- Marketplace mod: the mod proxy's catalog on the goggles, with an install, an update and the
+  whole set's requirements checked before anything changes. An install runs the same stage,
+  commit, switch and settle transaction as `tg mod apply`, so `tgd` stays the only writer of
+  `/vendor`; the page lists what the proxy offers for this firmware and says why a mod cannot be
+  installed. Trust is the proxy's catalog and the CA bundle the mod ships.
+- Network 0.4.0: Internet over the join gives every program the joined network's default route and
+  DNS (off by default; Screen Cast needs only the link), so a mod on the goggles can reach the
+  internet. Shown in the mod's page, `tg network` and `tg config network`.
+
+### Changed
+
+- Screen Cast 0.4.2 requires `network >=0.3.0 <0.5.0`.
+- `tg_ui_detail` and `tg_ui_dialog` wrap their text at a `\n` (see SDK 1.5.0).
+
 ### Fixed
 
 - `tg_ui_open`, `tg_ui_open_popup` and `tg_ui_open_popup_at` load the shared palette when they open,
   so the OSD of the analog and Doom mods follows the theme, not only the console.
+
+### SDK 1.5.0
+
+- [tg_contract.h](device/sdk/tg_contract.h) carries the platform id (`TG_PLATFORM`), the public mod
+  proxy's URL (`TG_MOD_PROXY`) and the firmware matrix (`TG_FIRMWARE_BUILDS`), so a mod on the
+  goggles can check a release against its `platforms` and `sdk` without a host.
+- `tg_ui_detail` and `tg_ui_dialog` keep a `\n` in their text: it ends a line, an empty one a
+  paragraph. Text without one draws as before.
 
 ### SDK 1.4.0
 

@@ -16,8 +16,9 @@ The transaction is the one `tg mod apply` runs from a host, done on the goggles:
 
 1. The release archive is downloaded from the proxy into `data/marketplace/downloads/`, and its
    SHA-256 is checked against the catalog's digest.
-2. busybox's `unzip` unpacks it; `release.json` is checked against the unpacked files (every file's
-   size and digest) and its manifest, and the plan's id and version.
+2. busybox's `unzip` unpacks it, and the unpacked tree is refused past
+   `install.max_unpacked_bytes`; `release.json` is checked against the unpacked files (every
+   file's size and digest) and its manifest, and the plan's id and version.
 3. The next version's tree is built in the platform's upload stage: the installed tree plus the
    releases, a new `index`, `menu` and settings. The mod never writes `/vendor`; the running `tgd`
    commits the stage (verify, write, atomic swap), as it does for a host install.

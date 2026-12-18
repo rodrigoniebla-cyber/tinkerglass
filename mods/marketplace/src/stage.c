@@ -420,13 +420,18 @@ int mp_stage_build(const char *stage, const mp_installed *in, const mp_release *
         static const char *const core_order[] = { "core/display.so", "core/menu.so" };
         for (int i = 0; i < 2; i++)
             for (int k = 0; k < all.n; k++) if (!strcmp(all.f[k].path, core_order[i])) fprintf(f, "preload %s\n", all.f[k].path);
-        /* a mod's preload: mods/<id>/<id>.so, in id order over the mods that stay and the new ones */
-        char pre_ids[MP_MAX_MODS][64];
+        /* a mod's preload: mods/<id>/<id>.so with the "lib" label (only the preload gets it, release.c),
+         * in id order. Taken from the staged files, so an updated mod is preloaded exactly when its new
+         * release builds one (a mod that stays keeps its own, an updated one must not lose it: a replaced
+         * mod is neither kept nor new below). */
+        char pre_ids[MP_MAX_MODS + MP_MAX_TARGETS][64];
         int npre = 0;
-        for (int i = 0; i < in->nmods; i++)
-            if (strncmp(in->mod[i].id, "core.", 5) && !is_replaced(in->mod[i].id, rel, nrel))
-                snprintf(pre_ids[npre++], 64, "%s", in->mod[i].id);
-        for (int k = 0; k < nrel; k++)
+        for (int i = 0; i < in->nmods && npre < MP_MAX_MODS + MP_MAX_TARGETS; i++) {
+            const char *id = in->mod[i].id;
+            if (!strncmp(id, "core.", 5)) continue;
+            snprintf(pre_ids[npre++], 64, "%s", id);
+        }
+        for (int k = 0; k < nrel && npre < MP_MAX_MODS + MP_MAX_TARGETS; k++)
             if (!mp_installed_version(in, rel[k].id)) snprintf(pre_ids[npre++], 64, "%s", rel[k].id);
         for (int a = 1; a < npre; a++)
             for (int b = a; b > 0 && strcmp(pre_ids[b - 1], pre_ids[b]) > 0; b--) {
@@ -438,7 +443,8 @@ int mp_stage_build(const char *stage, const mp_installed *in, const mp_release *
         for (int i = 0; i < npre; i++) {
             char p[128];
             snprintf(p, sizeof p, "mods/%s/%s.so", pre_ids[i], pre_ids[i]);
-            for (int k = 0; k < all.n; k++) if (!strcmp(all.f[k].path, p)) { fprintf(f, "preload %s\n", p); break; }
+            for (int k = 0; k < all.n; k++)
+                if (!strcmp(all.f[k].path, p) && !strcmp(all.f[k].label, "lib")) { fprintf(f, "preload %s\n", p); break; }
         }
         /* mods: kept ones at the installed version, replaced ones at the plan's, new ones after */
         for (int i = 0; i < in->nmods; i++) {
@@ -449,11 +455,9 @@ int mp_stage_build(const char *stage, const mp_installed *in, const mp_release *
         }
         for (int k = 0; k < nrel; k++)
             if (!mp_installed_version(in, rel[k].id)) fprintf(f, "mod %s %s mod\n", rel[k].id, rel[k].version);
-        for (int i = 0; i < in->nmods; i++) {
-            const char *id = in->mod[i].id;
-            if (is_replaced(id, rel, nrel)) continue;
-            fprintf(f, "dir %s\n", !strncmp(id, "core.", 5) ? id + 5 : id);
-        }
+        /* every mod in the result, an updated one included: tgd makes its run/ and data/ dirs from here */
+        for (int i = 0; i < in->nmods; i++)
+            fprintf(f, "dir %s\n", !strncmp(in->mod[i].id, "core.", 5) ? in->mod[i].id + 5 : in->mod[i].id);
         for (int k = 0; k < nrel; k++)
             if (!mp_installed_version(in, rel[k].id)) fprintf(f, "dir %s\n", rel[k].id);
         if (old.rc[0]) fprintf(f, "boot_rc %s\n", old.rc);
