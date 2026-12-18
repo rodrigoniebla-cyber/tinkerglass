@@ -297,10 +297,12 @@ int mp_stage_build(const char *stage, const mp_installed *in, const mp_release *
         mp_read_alloc(p, &old_settings, NULL);
     }
 
-    /* the files that stay: the installed ones outside the replaced mods' directories */
+    /* the files that stay: the installed ones outside the replaced mods' directories.
+     * menu and settings are always regenerated, so we skip copying them from the installed tree. */
     for (int i = 0; i < old.n; i++) {
         const mp_file *f = &old.f[i];
         int dropped = 0;
+        if (!strcmp(f->path, "menu") || !strcmp(f->path, "settings")) continue;
         for (int k = 0; k < nrel; k++) {
             char prefix[96];
             snprintf(prefix, sizeof prefix, "mods/%s/", rel[k].id);
@@ -391,6 +393,111 @@ int mp_stage_build(const char *stage, const mp_installed *in, const mp_release *
             if (add_file(&all, &f) < 0) { snprintf(err, en, "out of memory"); goto done; }
         }
     }
+    /* the menu: the installed lines of the mods that stay, the new release's from its manifest,
+     * all in priority order (a stable sort: the installed order breaks ties) */
+    {
+        menu_row rows[TG_LIMIT_MENU_ENTRIES * 4];
+        int nrow = 0, cap = (int)(sizeof rows / sizeof rows[0]);
+        for (const char *l = old_menu; l && *l && nrow < cap;) {
+            const char *nl = strchr(l, '\n');
+            size_t len = nl ? (size_t)(nl - l) : strlen(l);
+            char line[1024];
+            if (len < sizeof line) {
+                memcpy(line, l, len);
+                line[len] = 0;
+                const char *tab = strchr(line, '\t');
+                char id[64] = "";
+                if (tab) {
+                    /* the first field is <id>.<entry index>; a core id has dots of its own */
+                    const char *dot = tab;
+                    while (dot > line && dot[-1] != '.') dot--;
+                    size_t il = dot > line ? (size_t)(dot - 1 - line) : 0;
+                    if (il && il < sizeof id) snprintf(id, sizeof id, "%.*s", (int)il, line);
+                }
+                if (!is_replaced(id, rel, nrel)) {
+                    snprintf(rows[nrow].line, sizeof rows[nrow].line, "%s", line);
+                    rows[nrow].prio = tab ? atoi(tab + 1) : 500;
+                    rows[nrow].seq = nrow;
+                    nrow++;
+                }
+            }
+            l = nl ? nl + 1 : NULL;
+        }
+        for (int k = 0; k < nrel; k++) {
+            char lines[64][1024];
+            int prios[64];
+            int n = new_menu(&rel[k], lines, prios, 0, 64);
+            for (int i = 0; i < n && nrow < cap; i++) {
+                snprintf(rows[nrow].line, sizeof rows[nrow].line, "%s", lines[i]);
+                rows[nrow].prio = prios[i];
+                rows[nrow].seq = nrow;
+                nrow++;
+            }
+        }
+        if (nrow > TG_LIMIT_MENU_ENTRIES) { snprintf(err, en, "%d menu entries: the goggles' menu holds %d", nrow, TG_LIMIT_MENU_ENTRIES); goto done; }
+        qsort(rows, (size_t)nrow, sizeof rows[0], row_cmp);
+        char path[MP_PATH];
+        snprintf(path, sizeof path, "%s/files/%s", stage, TG_FILE_MENU);
+        FILE *f = fopen(path, "we");
+        if (!f) { snprintf(err, en, "cannot write the stage's menu"); goto done; }
+        for (int i = 0; i < nrow; i++) fprintf(f, "%s\n", rows[i].line);
+        fclose(f);
+        /* also at the stage root for human inspection and idxcheck */
+        snprintf(path, sizeof path, "%s/%s", stage, TG_FILE_MENU);
+        f = fopen(path, "we");
+        if (!f) { snprintf(err, en, "cannot write the stage's menu"); goto done; }
+        for (int i = 0; i < nrow; i++) fprintf(f, "%s\n", rows[i].line);
+        fclose(f);
+        /* add to staged file list so the index includes it */
+        {
+            mp_file mf;
+            memset(&mf, 0, sizeof mf);
+            snprintf(mf.path, sizeof mf.path, "%s", TG_FILE_MENU);
+            snprintf(mf.mode, sizeof mf.mode, "%s", "0644");
+            snprintf(mf.label, sizeof mf.label, "%s", "file");
+            mp_sha256_file(path, mf.sha, &mf.size);
+            if (add_file(&all, &mf) < 0) { snprintf(err, en, "out of memory"); goto done; }
+        }
+    }
+
+    /* the settings: the installed blocks of the mods that stay, the new release's from its manifest */
+    {
+        char path[MP_PATH];
+        snprintf(path, sizeof path, "%s/files/%s", stage, TG_FILE_SETTINGS);
+        FILE *f = fopen(path, "we");
+        if (!f) { snprintf(err, en, "cannot write the stage's settings"); goto done; }
+        fprintf(f, "tinkerglass-settings\t1\n");
+        for (int i = 0; i < in->nmods; i++) {
+            const mp_mod *m = &in->mod[i];
+            if (is_replaced(m->id, rel, nrel) || !old_settings) continue;
+            kept_block(old_settings, m->id, f);
+        }
+        for (int k = 0; k < nrel; k++) new_settings(&rel[k], f);
+        if (fclose(f) < 0) { snprintf(err, en, "cannot write the stage's settings"); goto done; }
+        /* also at the stage root for human inspection and idxcheck */
+        snprintf(path, sizeof path, "%s/%s", stage, TG_FILE_SETTINGS);
+        f = fopen(path, "we");
+        if (!f) { snprintf(err, en, "cannot write the stage's settings"); goto done; }
+        fprintf(f, "tinkerglass-settings\t1\n");
+        for (int i = 0; i < in->nmods; i++) {
+            const mp_mod *m = &in->mod[i];
+            if (is_replaced(m->id, rel, nrel) || !old_settings) continue;
+            kept_block(old_settings, m->id, f);
+        }
+        for (int k = 0; k < nrel; k++) new_settings(&rel[k], f);
+        if (fclose(f) < 0) { snprintf(err, en, "cannot write the stage's settings"); goto done; }
+        /* add to staged file list so the index includes it */
+        {
+            mp_file mf;
+            memset(&mf, 0, sizeof mf);
+            snprintf(mf.path, sizeof mf.path, "%s", TG_FILE_SETTINGS);
+            snprintf(mf.mode, sizeof mf.mode, "%s", "0644");
+            snprintf(mf.label, sizeof mf.label, "%s", "file");
+            mp_sha256_file(path, mf.sha, &mf.size);
+            if (add_file(&all, &mf) < 0) { snprintf(err, en, "out of memory"); goto done; }
+        }
+    }
+
     if (all.n > TG_LIMIT_MAX_FILES) { snprintf(err, en, "%d files: the goggles hold %d", all.n, TG_LIMIT_MAX_FILES); goto done; }
     qsort(all.f, (size_t)all.n, sizeof *all.f, path_cmp);
 
@@ -462,73 +569,6 @@ int mp_stage_build(const char *stage, const mp_installed *in, const mp_release *
             if (!mp_installed_version(in, rel[k].id)) fprintf(f, "dir %s\n", rel[k].id);
         if (old.rc[0]) fprintf(f, "boot_rc %s\n", old.rc);
         fclose(f);
-    }
-
-    /* the menu: the installed lines of the mods that stay, the new release's from its manifest,
-     * all in priority order (a stable sort: the installed order breaks ties) */
-    {
-        menu_row rows[TG_LIMIT_MENU_ENTRIES * 4];
-        int nrow = 0, cap = (int)(sizeof rows / sizeof rows[0]);
-        for (const char *l = old_menu; l && *l && nrow < cap;) {
-            const char *nl = strchr(l, '\n');
-            size_t len = nl ? (size_t)(nl - l) : strlen(l);
-            char line[1024];
-            if (len < sizeof line) {
-                memcpy(line, l, len);
-                line[len] = 0;
-                const char *tab = strchr(line, '\t');
-                char id[64] = "";
-                if (tab) {
-                    /* the first field is <id>.<entry index>; a core id has dots of its own */
-                    const char *dot = tab;
-                    while (dot > line && dot[-1] != '.') dot--;
-                    size_t il = dot > line ? (size_t)(dot - 1 - line) : 0;
-                    if (il && il < sizeof id) snprintf(id, sizeof id, "%.*s", (int)il, line);
-                }
-                if (!is_replaced(id, rel, nrel)) {
-                    snprintf(rows[nrow].line, sizeof rows[nrow].line, "%s", line);
-                    rows[nrow].prio = tab ? atoi(tab + 1) : 500;
-                    rows[nrow].seq = nrow;
-                    nrow++;
-                }
-            }
-            l = nl ? nl + 1 : NULL;
-        }
-        for (int k = 0; k < nrel; k++) {
-            char lines[64][1024];
-            int prios[64];
-            int n = new_menu(&rel[k], lines, prios, 0, 64);
-            for (int i = 0; i < n && nrow < cap; i++) {
-                snprintf(rows[nrow].line, sizeof rows[nrow].line, "%s", lines[i]);
-                rows[nrow].prio = prios[i];
-                rows[nrow].seq = nrow;
-                nrow++;
-            }
-        }
-        if (nrow > TG_LIMIT_MENU_ENTRIES) { snprintf(err, en, "%d menu entries: the goggles' menu holds %d", nrow, TG_LIMIT_MENU_ENTRIES); goto done; }
-        qsort(rows, (size_t)nrow, sizeof rows[0], row_cmp);
-        char path[MP_PATH];
-        snprintf(path, sizeof path, "%s/%s", stage, TG_FILE_MENU);
-        FILE *f = fopen(path, "we");
-        if (!f) { snprintf(err, en, "cannot write the stage's menu"); goto done; }
-        for (int i = 0; i < nrow; i++) fprintf(f, "%s\n", rows[i].line);
-        fclose(f);
-    }
-
-    /* the settings: the installed blocks of the mods that stay, the new release's from its manifest */
-    {
-        char path[MP_PATH];
-        snprintf(path, sizeof path, "%s/%s", stage, TG_FILE_SETTINGS);
-        FILE *f = fopen(path, "we");
-        if (!f) { snprintf(err, en, "cannot write the stage's settings"); goto done; }
-        fprintf(f, "tinkerglass-settings\t1\n");
-        for (int i = 0; i < in->nmods; i++) {
-            const mp_mod *m = &in->mod[i];
-            if (is_replaced(m->id, rel, nrel) || !old_settings) continue;
-            kept_block(old_settings, m->id, f);
-        }
-        for (int k = 0; k < nrel; k++) new_settings(&rel[k], f);
-        if (fclose(f) < 0) { snprintf(err, en, "cannot write the stage's settings"); goto done; }
     }
     rc = 0;
 done:

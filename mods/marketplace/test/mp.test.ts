@@ -428,6 +428,8 @@ test("the next version's tree: kept files, the new release's files, and the inde
   assert.ok(paths.includes("mods/probe/bin/probe"));
   assert.ok(paths.includes("mods/probe/assets/pic.rgba"));
   assert.ok(paths.includes("mods/probe/release.json"));
+  assert.ok(paths.includes("menu"), "menu is in the staged file tree");
+  assert.ok(paths.includes("settings"), "settings is in the staged file tree");
   assert.equal(sha(rows.map((r) => `${r[1]} ${r[4]}\n`).join("")).slice(0, 8), dirName.slice(-8));
   for (const r of rows) {
     const data = readFileSync(join(stage, "files", r[1]));
@@ -440,6 +442,7 @@ test("the next version's tree: kept files, the new release's files, and the inde
     "mod alpha 0.1.0 mod", "mod probe 1.0.0 mod"]);
   assert.deepEqual(index.filter((l) => l.startsWith("preload ")), ["preload lib/loader.so", "preload core/display.so", "preload core/menu.so", "preload mods/alpha/alpha.so", "preload mods/probe/probe.so"]);
   assert.equal(index.at(-1), "boot_rc boot.rc");
+  // rows.length now includes menu and settings in the staged file tree
   assert.deepEqual(one("idxcheck", join(stage, "index")), [`ok 0.5.0-dev-test ${dirName.slice(-8)} files ${rows.length} mods 5 preload 5`]);
 
   // the menu: kept lines and the new mod's from its manifest, in priority order
