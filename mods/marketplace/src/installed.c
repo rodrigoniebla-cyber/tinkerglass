@@ -127,16 +127,16 @@ int mp_installed_read(mp_installed *in, const char *root, char *err, size_t n) {
             snprintf(in->rc, sizeof in->rc, "%s", f[1]);
         /* preload and dir lines are rebuilt from the mods that stay */
     }
-    free(copy);
     if (!header || !in->version[0] || !in->id[0]) {
+        free(copy);
         snprintf(err, n, "the installed index lacks its version or id");
         goto bad;
     }
+    free(copy);
     for (int i = 0; i < in->nmods; i++)
         if (strcmp(in->mod[i].kind, "core")) read_release(in, &in->mod[i], in->root);
     return 0;
 bad:
-    free(copy);
     mp_installed_free(in);
     return -1;
 }

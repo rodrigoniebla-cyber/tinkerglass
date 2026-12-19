@@ -75,18 +75,31 @@ static int hex4(const char *p, unsigned *out) {
     return 0;
 }
 
-/* A string, into a fresh buffer; NULL on a syntax error. */
+/* A string, into a fresh buffer with tracked length; NULL on a syntax error.
+ * The buffer grows with the decoded content; embedded NULs are preserved. */
 static char *string(parser *s) {
     if (s->p >= s->end || *s->p != '"') { fail(s, "expected a string"); return NULL; }
     s->p++;
-    size_t cap = (size_t)(s->end - s->p) + 1, len = 0;
+    size_t cap = 256, len = 0;
     char *out = malloc(cap);
     if (!out) { fail(s, "out of memory"); return NULL; }
     while (s->p < s->end) {
         unsigned char c = (unsigned char)*s->p++;
-        if (c == '"') { out[len] = 0; return out; }
+        if (c == '"') {
+            out[len] = 0;
+            return out;
+        }
         if (c < 0x20) break;
-        if (c != '\\') { out[len++] = (char)c; continue; }
+        if (c != '\\') {
+            if (len + 1 >= cap) {
+                cap *= 2;
+                char *nout = realloc(out, cap);
+                if (!nout) { free(out); fail(s, "out of memory"); return NULL; }
+                out = nout;
+            }
+            out[len++] = (char)c;
+            continue;
+        }
         if (s->p >= s->end) break;
         char e = *s->p++;
         switch (e) {
@@ -108,6 +121,12 @@ static char *string(parser *s) {
                 s->p += 6;
             } else if (cp >= 0xd800 && cp <= 0xdfff) {
                 cp = 0xfffd;
+            }
+            if (len + 4 >= cap) {
+                cap *= 2;
+                char *nout = realloc(out, cap);
+                if (!nout) { free(out); fail(s, "out of memory"); return NULL; }
+                out = nout;
             }
             len += (size_t)utf8(out + len, cp);
             break;
@@ -180,10 +199,13 @@ static mp_jval *value(parser *s) {
     if (s->p >= s->end) { fail(s, "unexpected end"); }
     else if (*s->p == '{') v = object(s);
     else if (*s->p == '[') v = array(s);
-    else if (*s->p == '"') {
-        char *str = string(s);
-        if (str && (v = node(MP_STR))) v->str = str;
-        else free(str);
+        else if (*s->p == '"') {
+            char *str = string(s);
+            if (str && (v = node(MP_STR))) {
+                v->str = str;
+                v->len = strlen(str);
+            }
+            else free(str);
     } else if (!strncmp(s->p, "true", 4)) { s->p += 4; if ((v = node(MP_BOOL))) v->b = 1; }
     else if (!strncmp(s->p, "false", 5)) { s->p += 5; if ((v = node(MP_BOOL))) v->b = 0; }
     else if (!strncmp(s->p, "null", 4)) { s->p += 4; v = node(MP_NULL); }
@@ -198,7 +220,7 @@ static mp_jval *value(parser *s) {
 }
 
 mp_jval *mp_json_parse(const char *text, size_t len, char *err, size_t n) {
-    parser s = { .p = text, .end = text + len, .err = err, .n = n };
+    parser s = { .p = text, .end = text + len, .err = err, .n = n, .nodes = 0, .depth = 0 };
     if (err && n) err[0] = 0;
     mp_jval *v = value(&s);
     if (!v) return NULL;
@@ -244,6 +266,14 @@ int mp_json_int(const mp_jval *obj, const char *key, int dflt) {
     return (int)mp_json_num(obj, key, dflt);
 }
 
+/* The proxy's numeric ids are not bounded to 32 bits: read them as long long, 0 when absent,
+ * negative or out of the safe-integer range the host accepts. */
+long long mp_json_id(const mp_jval *obj, const char *key) {
+    const mp_jval *v = mp_json_get(obj, key);
+    if (!v || v->t != MP_NUM || !(v->num >= 1) || v->num > 9007199254740991.0) return 0;
+    return (long long)v->num;
+}
+
 /* ---- writing (a manifest kept for the page and the install) ------------------------------------ */
 
 typedef struct { char *out; size_t n, cap; int fail; } writer;
@@ -256,19 +286,21 @@ static void w_bytes(writer *w, const char *s, size_t k) {
     w->out[w->n] = 0;
 }
 
-static void w_str(writer *w, const char *s) {
+static void w_str(writer *w, const char *s, size_t len) {
     char b[8];
     w_bytes(w, "\"", 1);
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        switch (*p) {
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
         case '"': w_bytes(w, "\\\"", 2); break;
         case '\\': w_bytes(w, "\\\\", 2); break;
         case '\n': w_bytes(w, "\\n", 2); break;
         case '\r': w_bytes(w, "\\r", 2); break;
         case '\t': w_bytes(w, "\\t", 2); break;
+        case '\0': w_bytes(w, "\\u0000", 6); break;
         default:
-            if (*p < 0x20) { snprintf(b, sizeof b, "\\u%04x", *p); w_bytes(w, b, 6); }
-            else w_bytes(w, (const char *)p, 1);
+            if (c < 0x20) { snprintf(b, sizeof b, "\\u%04x", c); w_bytes(w, b, 6); }
+            else w_bytes(w, (const char *)&c, 1);
         }
     }
     w_bytes(w, "\"", 1);
@@ -283,7 +315,7 @@ static void w_val(writer *w, const mp_jval *v) {
         snprintf(b, sizeof b, "%.17g", v->num);
         w_bytes(w, b, strlen(b));
         break;
-    case MP_STR: w_str(w, v->str); break;
+    case MP_STR: w_str(w, v->str, v->len); break;
     case MP_ARR:
         w_bytes(w, "[", 1);
         for (int i = 0; i < v->n; i++) {
@@ -296,7 +328,7 @@ static void w_val(writer *w, const mp_jval *v) {
         w_bytes(w, "{", 1);
         for (int i = 0; i < v->n; i++) {
             if (i) w_bytes(w, ",", 1);
-            w_str(w, v->keys[i]);
+            w_str(w, v->keys[i], strlen(v->keys[i]));
             w_bytes(w, ":", 1);
             w_val(w, v->items[i]);
         }

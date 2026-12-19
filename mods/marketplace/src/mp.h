@@ -20,7 +20,7 @@
 #define MP_MOD "marketplace"
 #define MP_PATH 512
 #define MP_MAX_MODS 64
-#define MP_MAX_REQ 8
+#define MP_MAX_REQ 64
 #define MP_MAX_TARGETS 24
 #define MP_ERR 300
 
@@ -32,7 +32,8 @@ typedef struct mp_jval {
     mp_jtype t;
     int b;
     double num;
-    char *str;                    /* MP_STR: NUL-terminated, UTF-8 as given */
+    char *str;                    /* MP_STR: UTF-8 as given; not necessarily NUL-terminated if embedded NULs exist */
+    size_t len;                   /* MP_STR: decoded byte length (excluding any trailing NUL) */
     struct mp_jval **items;       /* MP_ARR, MP_OBJ values */
     char **keys;                  /* MP_OBJ keys, parallel to items */
     int n, cap;
@@ -44,6 +45,8 @@ const mp_jval *mp_json_get(const mp_jval *obj, const char *key);
 const char *mp_json_str(const mp_jval *obj, const char *key);
 double mp_json_num(const mp_jval *obj, const char *key, double dflt);
 int mp_json_int(const mp_jval *obj, const char *key, int dflt);
+/* a positive integer id as the proxy sends it: 0 when missing, negative or not a number */
+long long mp_json_id(const mp_jval *obj, const char *key);
 /* compact JSON into out; -1 when it does not fit */
 int mp_json_write(const mp_jval *v, char *out, size_t n);
 
@@ -124,7 +127,7 @@ typedef struct {
     mp_source src;
     char tag[64], sha[65], sdk[64];
     long long size;
-    int release_id, asset_id;
+    long long release_id, asset_id;
     int compatible;
     char why[96];                 /* why not, when compatible is 0 */
     int panel, preload, bins;
@@ -147,9 +150,9 @@ void mp_catalog_free(mp_catalog *c);
 int mp_catalog_load(mp_catalog *c);
 /* GET the proxy's listing into `c` and save it for the next open. */
 int mp_catalog_fetch(mp_catalog *c, const mp_env *e, char *err, size_t n);
-/* The variant to install for `id`: compatible, not yanked, newest; the organization's repository
- * first on a tie. NULL when the catalog has none. */
-const mp_variant *mp_catalog_pick(const mp_catalog *c, const char *id);
+/* The catalog's best variant of `id` that satisfies `range` (or * if NULL), compatible,
+ * newest; the organization's repository first on a tie. NULL when the catalog has none. */
+const mp_variant *mp_catalog_pick(const mp_catalog *c, const char *id, const char *range);
 /* Every mod id the catalog lists once, newest first. */
 int mp_catalog_ids(const mp_catalog *c, const char **ids, int max);
 const char *mp_maturity_text(int m);
@@ -183,7 +186,7 @@ typedef struct {
     char id[64];
     char version[64], tag[64], sha[65], source[200];
     long long size;
-    int release_id, asset_id;
+    long long release_id, asset_id;   /* the proxy's ids: not bounded to 32 bits */
     char from[64];                /* the installed version, "" when new */
     int update;
 } mp_target;
@@ -230,7 +233,7 @@ typedef struct {
     int has_panel;
     /* the identity its release.json gets in the tree (the plan's): what the next update reads */
     char source[200], tag[64], sha[65];
-    int release_id, asset_id;
+    long long release_id, asset_id;
 } mp_release;
 
 /* Read and check one unpacked archive (dir: where busybox put it): release.json, its SDK, the

@@ -84,7 +84,7 @@ static void rows_build(page_t *p) {
         row_t *r = &p->row[p->nrow++];
         memset(r, 0, sizeof *r);
         snprintf(r->id, sizeof r->id, "%s", v->id);
-        r->cat = mp_catalog_pick(&p->cat, v->id);
+        r->cat = mp_catalog_pick(&p->cat, v->id, NULL);
         r->installed = p->have_in ? mp_installed_version(&p->in, v->id) : NULL;
         if (r->cat && r->installed) {
             mp_ver a, b;

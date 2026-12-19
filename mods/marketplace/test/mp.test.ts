@@ -128,7 +128,7 @@ function installedTree(mods: { id: string; version: string; kind?: string; sha?:
   }
   const menu = [
     "core.display.0\t100\tDisplay\t\t\t\t\t",
-    ...mods.filter((m) => (m.kind ?? "mod") !== "core").map((m) => `${m.id}.0\t200\t${m.name ?? m.id}\t\t\tmods/${m.id}/bin/${m.id}\t\tapp\t`),
+    ...mods.filter((m) => (m.kind ?? "mod") !== "core").map((m) => `${m.id}.0\t200\t${m.id}\t\t\tmods/${m.id}/bin/${m.id}\t\tapp\t`),
     "core.settings.0\t300\tSettings",
   ].join("\n") + "\n";
   add("menu", menu, "0644", "file");

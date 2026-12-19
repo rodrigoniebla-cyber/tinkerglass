@@ -72,7 +72,7 @@ static void cmd_catalog(void) {
         printf("v\t%s\t%s\t%.8s\t%d\t%s\t%s\t%s\t%d\n", v->id, v->version, v->sha, v->compatible, v->why, v->src.url,
                mp_maturity_text(v->maturity), (int)(v->size / 1024));
     }
-    const mp_variant *pick = mp_catalog_pick(&c, "network");
+    const mp_variant *pick = mp_catalog_pick(&c, "network", NULL);
     out("pick network %s", pick ? pick->version : "-");
     mp_catalog_free(&c);
 }

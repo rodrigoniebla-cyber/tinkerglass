@@ -254,7 +254,7 @@ int mp_release_meta(const mp_release *r, char *out, size_t n) {
         return -1;
     }
     int k = snprintf(out, n,
-                     "{\"schema\":1,\"source\":\"%s\",\"tag\":\"%s\",\"releaseId\":%d,\"assetId\":%d,\"sha256\":\"%s\",\"mod\":%s}\n",
+                     "{\"schema\":1,\"source\":\"%s\",\"tag\":\"%s\",\"releaseId\":%lld,\"assetId\":%lld,\"sha256\":\"%s\",\"mod\":%s}\n",
                      r->source, r->tag, r->release_id, r->asset_id, r->sha, modtext);
     free(modtext);
     mp_json_free(root);

@@ -49,7 +49,7 @@ can install anything; point the mod at a proxy you trust.
 | `data/marketplace/catalog.json` | the last listing read; the page opens from it without the network |
 | `data/marketplace/job.state` | the job's phase, tone, value, detail and pid, written whole |
 | `data/marketplace/plan.json` | the plan the job runs |
-| `data/marketplace/marketplace.log` | the log the console's Logs screen reads |
+| `run/marketplace/marketplace.log` | the log the console's Logs screen reads |
 | `data/marketplace/marketplace-job` | the job's copy of this program |
 | `run/marketplace/status` | the Home row and console page (`mp_status`) |
 

@@ -266,7 +266,10 @@ int mp_job_run(const char *plan_path) {
         }
         if (mp_zip_extract(zip, dir, err, sizeof err) < 0) goto failed;
         unlink(zip);
-        if (mp_release_read(&rels[i], dir, t->id, t->version, err, sizeof err) < 0) goto failed;
+        if (mp_release_read(&rels[i], dir, t->id, t->version, err, sizeof err) < 0) {
+            mp_rm_rf(dir);
+            goto failed;
+        }
         snprintf(rels[i].source, sizeof rels[i].source, "%s", t->source);
         snprintf(rels[i].tag, sizeof rels[i].tag, "%s", t->tag);
         snprintf(rels[i].sha, sizeof rels[i].sha, "%s", t->sha);
@@ -308,7 +311,7 @@ int mp_job_run(const char *plan_path) {
         boot_start = jbool(j, "boot_start");
         mp_json_free(j);
     }
-    stage[0] = 0;   /* tgd removed it */
+    stage[0] = 0;
     mp_log('I', "marketplace", "committed %s (%s)", newdir, install_id);
 
     /* the running session switches in place: no stock UI in between, and the job survives it */
@@ -370,6 +373,12 @@ failed:
     mp_log('E', "marketplace", "install failed: %s", err);
     state("failed", "red", "Install failed", err);
     if (stage[0]) mp_rm_rf(stage);
+    /* an unpacked release that never reached a stage has no owner left */
+    {
+        char dl[MP_PATH];
+        mp_data_path(dl, sizeof dl, TG_MARKET_DOWNLOADS);
+        mp_rm_rf(dl);
+    }
     /* a committed version that did not become healthy goes back to the one before it */
     if (install_id[0] && previous[0]) {
         mp_jval *j = NULL;
@@ -383,6 +392,12 @@ done:
     if (rels) for (int i = 0; i < plan.n; i++) mp_release_free(&rels[i]);
     free(rels);
     mp_installed_free(&in);
+    /* the archives' scratch dirs go once the stage has taken what it needs from them */
+    {
+        char dl[MP_PATH];
+        mp_data_path(dl, sizeof dl, TG_MARKET_DOWNLOADS);
+        mp_rm_rf(dl);
+    }
     return rc;
 }
 

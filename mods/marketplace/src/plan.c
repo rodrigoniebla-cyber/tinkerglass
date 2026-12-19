@@ -125,8 +125,8 @@ static int close_plan(mp_plan *p, const mp_catalog *c, const mp_installed *in, c
                     snprintf(err, n, "%s: the platform does not have it", why);
                     return -1;
                 }
-                const mp_variant *dep = mp_catalog_pick(c, req[r].id);
-                if (!dep || !mp_satisfies(dep->version, req[r].range)) {
+                const mp_variant *dep = mp_catalog_pick(c, req[r].id, req[r].range);
+                if (!dep) {
                     snprintf(err, n, "%s: the catalog has no version that fits", why);
                     return -1;
                 }
@@ -192,7 +192,7 @@ int mp_plan_make(mp_plan *p, const mp_catalog *c, const mp_installed *in, const 
                 return -1;
             }
         } else {
-            v = mp_catalog_pick(c, id);
+            v = mp_catalog_pick(c, id, NULL);
             if (!v) { snprintf(err, n, "the catalog does not have %s for this firmware", id); return -1; }
             if (!v->compatible) {
                 snprintf(err, n, "%s %s is not for these goggles: %s", v->id, v->version, v->why);
@@ -214,7 +214,7 @@ int mp_plan_write(const mp_plan *p, const char *path) {
     size_t off = (size_t)snprintf(buf, cap, "%s %d\n", PLAN_HEADER, PLAN_FORMAT);
     for (int i = 0; i < p->n; i++) {
         const mp_target *t = &p->t[i];
-        off += (size_t)snprintf(buf + off, cap - off, "target %s %s %s %s %lld %d %d %s %s\n", t->id, t->version,
+        off += (size_t)snprintf(buf + off, cap - off, "target %s %s %s %s %lld %lld %lld %s %s\n", t->id, t->version,
                                 t->tag, t->sha, t->size, t->release_id, t->asset_id, t->from[0] ? t->from : "-",
                                 t->source);
     }
@@ -256,8 +256,8 @@ int mp_plan_read(mp_plan *p, const char *path, char *err, size_t n) {
         snprintf(t->tag, sizeof t->tag, "%s", f[3]);
         snprintf(t->sha, sizeof t->sha, "%s", f[4]);
         t->size = atoll(f[5]);
-        t->release_id = atoi(f[6]);
-        t->asset_id = atoi(f[7]);
+        t->release_id = atoll(f[6]);
+        t->asset_id = atoll(f[7]);
         if (strcmp(f[8], "-")) snprintf(t->from, sizeof t->from, "%s", f[8]);
         if (k == 10) snprintf(t->source, sizeof t->source, "%s", f[9]);
         t->update = t->from[0] != 0;

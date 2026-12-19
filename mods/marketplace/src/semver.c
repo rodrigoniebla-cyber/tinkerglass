@@ -5,19 +5,23 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 
 #include "mp.h"
 
+/* Parse a non-negative integer with overflow check; host's supported range fits in 32 bits.
+ * Returns -1 on syntax error or overflow. */
 static int digits(const char **p) {
-    int v = 0;
+    long long v = 0;
     const char *s = *p;
     while (isdigit((unsigned char)*s)) {
-        if (v < 100000000) v = v * 10 + (*s - '0');
+        v = v * 10 + (*s - '0');
+        if (v > INT_MAX) return -1;  /* overflow: reject instead of truncating */
         s++;
     }
     if (s == *p) return -1;
     *p = s;
-    return v;
+    return (int)v;
 }
 
 int mp_ver_parse(const char *s, mp_ver *v) {
@@ -125,19 +129,20 @@ static int holds(const cmp_t *c, const mp_ver *v) {
     case 2: return d >= 0;
     case 3: return d < 0;
     case 4: return d <= 0;
-    case 5: {   /* the leftmost non-zero part holds the major */
+    case 5: {   /* the leftmost non-zero part holds the major: exclusive upper bound excludes prereleases */
         mp_ver hi = c->v;
         hi.pre[0] = 0;
-        if (c->v.major > 0) { hi.major = c->v.major + 1; hi.minor = hi.patch = 0; }
-        else if (c->v.minor > 0) { hi.minor = c->v.minor + 1; hi.patch = 0; }
-        else { hi.patch = c->v.patch + 1; }
+        if (c->v.major > 0) { hi.major = c->v.major + 1; hi.minor = hi.patch = 0; hi.pre[0] = '0'; hi.pre[1] = 0; }
+        else if (c->v.minor > 0) { hi.minor = c->v.minor + 1; hi.patch = 0; hi.pre[0] = '0'; hi.pre[1] = 0; }
+        else { hi.patch = c->v.patch + 1; hi.pre[0] = '0'; hi.pre[1] = 0; }
         return d >= 0 && mp_ver_cmp(v, &hi) < 0;
     }
-    case 6: {   /* the minor holds */
+    case 6: {   /* the minor holds: exclusive upper bound excludes prereleases */
         mp_ver hi = c->v;
         hi.pre[0] = 0;
         hi.minor = c->v.minor + 1;
         hi.patch = 0;
+        hi.pre[0] = '0'; hi.pre[1] = 0;
         return d >= 0 && mp_ver_cmp(v, &hi) < 0;
     }
     }

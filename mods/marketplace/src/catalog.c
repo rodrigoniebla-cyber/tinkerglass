@@ -137,7 +137,7 @@ static int read_repo(mp_catalog *c, const mp_jval *repo, const mp_env *e) {
     for (int r = 0; r < releases->n; r++) {
         const mp_jval *rel = releases->items[r];
         const char *tag = mp_json_str(rel, "tag");
-        int release_id = mp_json_int(rel, "releaseId", 0);
+        long long release_id = mp_json_id(rel, "releaseId");
         const mp_jval *mods = mp_json_get(rel, "mods");
         if (!tag || strlen(tag) >= 64 || release_id <= 0 || !mods || mods->t != MP_OBJ) return -1;
         for (int k = 0; k < mods->n; k++) {
@@ -147,7 +147,7 @@ static int read_repo(mp_catalog *c, const mp_jval *repo, const mp_env *e) {
                 const mp_jval *x = variants->items[i];
                 const char *sha = mp_json_str(x, "sha256");
                 const mp_jval *manifest = mp_json_get(x, "manifest");
-                int asset_id = mp_json_int(x, "assetId", 0);
+                long long asset_id = mp_json_id(x, "assetId");
                 double size = mp_json_num(x, "size", -1);
                 if (!hex64(sha) || asset_id <= 0 || size < 0 || !manifest || manifest->t != MP_OBJ) return -1;
                 if (mp_json_get(x, "yanked")) continue;   /* the proxy answers 410; nothing to offer */
@@ -255,12 +255,15 @@ int mp_catalog_fetch(mp_catalog *c, const mp_env *e, char *err, size_t n) {
     return 0;
 }
 
-const mp_variant *mp_catalog_pick(const mp_catalog *c, const char *id) {
+/* The catalog's best variant of `id` that satisfies `range` (or * if NULL), compatible,
+ * newest; the organization's repository first on a tie. */
+const mp_variant *mp_catalog_pick(const mp_catalog *c, const char *id, const char *range) {
     const mp_variant *best = NULL;
     mp_ver best_v;
     for (int i = 0; i < c->n; i++) {
         const mp_variant *v = &c->v[i];
         if (strcmp(v->id, id) || !v->compatible) continue;
+        if (range && !mp_satisfies(v->version, range)) continue;
         mp_ver ver;
         if (mp_ver_parse(v->version, &ver) < 0) continue;
         if (!best) { best = v; best_v = ver; continue; }

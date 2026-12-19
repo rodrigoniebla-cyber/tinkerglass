@@ -110,7 +110,7 @@ static int old_read(old_t *t, const mp_installed *in) {
         if (!strcmp(f[0], "version") && k == 2) snprintf(t->version, sizeof t->version, "%s", f[1]);
         else if (!strcmp(f[0], "id") && k == 2) snprintf(t->id, sizeof t->id, "%s", f[1]);
         else if (!strcmp(f[0], "sdk") && k == 2) snprintf(t->sdk, sizeof t->sdk, "%s", f[1]);
-        else if (!strcmp(f[0], "boot_rc") && k == 2) snprintf(t->rc, sizeof t->rc, "%s", f[1]);
+        else if ((!strcmp(f[0], "boot_rc") || !strcmp(f[0], "rc")) && k == 2) snprintf(t->rc, sizeof t->rc, "%s", f[1]);
         else if (!strcmp(f[0], "file") && k == 6) {
             mp_file e;
             memset(&e, 0, sizeof e);
@@ -141,7 +141,7 @@ static int new_menu(const mp_release *r, char (*lines)[1024], int *prios, int n,
     const mp_jval *menu = mp_json_get(m, "menu");
     for (int i = 0; menu && menu->t == MP_ARR && i < menu->n && n < max; i++) {
         const mp_jval *e = menu->items[i];
-        const char *label = jstr(e, "label"), *run = jstr(e, "run"), *icon = jstr(e, "icon");
+        const char *label = jstr(e, "label"), *run = jstr(e, "run");
         if (!*label || !*run) continue;
         int prio = mp_json_int(e, "priority", 500);
         char args[256] = "";
@@ -151,12 +151,74 @@ static int new_menu(const mp_release *r, char (*lines)[1024], int *prios, int n,
             size_t used = strlen(args);
             snprintf(args + used, sizeof args - used, "%s%s", used ? " " : "", a->items[k]->str);
         }
+        /* normalize: replace newlines and tabs with space */
+        char norm_label[256], norm_subtitle[128], norm_icon[64], norm_run[128], norm_args[256];
+        const char *nl = jstr(e, "label");
+        size_t nl_len = strlen(nl);
+        for (size_t i = 0, o = 0; i < nl_len && o < sizeof norm_label - 1; i++) {
+            char c = nl[i];
+            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+            norm_label[o++] = c;
+        }
+        norm_label[nl_len < sizeof norm_label ? nl_len : sizeof norm_label - 1] = 0;
+        const char *ns = jstr(e, "subtitle");
+        size_t ns_len = strlen(ns);
+        for (size_t i = 0, o = 0; i < ns_len && o < sizeof norm_subtitle - 1; i++) {
+            char c = ns[i];
+            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+            norm_subtitle[o++] = c;
+        }
+        norm_subtitle[ns_len < sizeof norm_subtitle ? ns_len : sizeof norm_subtitle - 1] = 0;
+        const char *ni = jstr(e, "icon");
+        size_t ni_len = strlen(ni);
+        for (size_t i = 0, o = 0; i < ni_len && o < sizeof norm_icon - 1; i++) {
+            char c = ni[i];
+            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+            norm_icon[o++] = c;
+        }
+        norm_icon[ni_len < sizeof norm_icon ? ni_len : sizeof norm_icon - 1] = 0;
+        const char *nr = jstr(e, "run");
+        size_t nr_len = strlen(nr);
+        for (size_t i = 0, o = 0; i < nr_len && o < sizeof norm_run - 1; i++) {
+            char c = nr[i];
+            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+            norm_run[o++] = c;
+        }
+        norm_run[nr_len < sizeof norm_run ? nr_len : sizeof norm_run - 1] = 0;
+        const char *na = args;
+        size_t na_len = strlen(na);
+        for (size_t i = 0, o = 0; i < na_len && o < sizeof norm_args - 1; i++) {
+            char c = na[i];
+            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+            norm_args[o++] = c;
+        }
+        norm_args[na_len < sizeof norm_args ? na_len : sizeof norm_args - 1] = 0;
+        const char *nk = mp_json_str(e, "kind"), *ns2 = mp_json_str(e, "state");
+        char norm_kind[64], norm_state[64];
+        if (nk) {
+            size_t nk_len = strlen(nk);
+            for (size_t i = 0, o = 0; i < nk_len && o < sizeof norm_kind - 1; i++) {
+                char c = nk[i];
+                if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+                norm_kind[o++] = c;
+            }
+            norm_kind[nk_len < sizeof norm_kind ? nk_len : sizeof norm_kind - 1] = 0;
+        } else norm_kind[0] = 0;
+        if (ns2) {
+            size_t ns2_len = strlen(ns2);
+            for (size_t i = 0, o = 0; i < ns2_len && o < sizeof norm_state - 1; i++) {
+                char c = ns2[i];
+                if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+                norm_state[o++] = c;
+            }
+            norm_state[ns2_len < sizeof norm_state ? ns2_len : sizeof norm_state - 1] = 0;
+        } else norm_state[0] = 0;
+
         char *w = lines[n];
-        int k = snprintf(w, 1024, "%s.%d\t%d\t%s\t%s\t", r->id, i, prio, label, jstr(e, "subtitle"));
-        if (*icon) k += snprintf(w + k, 1024 - (size_t)k, "mods/%s/%s", r->id, icon);
-        k += snprintf(w + k, 1024 - (size_t)k, "\tmods/%s/bin/%s\t%s", r->id, run, args);
-        const char *kind = mp_json_str(e, "kind"), *state = mp_json_str(e, "state");
-        if (kind) snprintf(w + k, 1024 - (size_t)k, "\t%s\t%s", kind, state ? state : "");
+        int k = snprintf(w, 1024, "%s.%d\t%d\t%s\t%s\t", r->id, i, prio, norm_label, norm_subtitle);
+        if (*norm_icon) k += snprintf(w + k, 1024 - (size_t)k, "mods/%s/%s", r->id, norm_icon);
+        k += snprintf(w + k, 1024 - (size_t)k, "\tmods/%s/bin/%s\t%s", r->id, norm_run, norm_args);
+        if (norm_kind[0]) snprintf(w + k, 1024 - (size_t)k, "\t%s\t%s", norm_kind, norm_state);
         prios[n] = prio;
         n++;
     }
@@ -252,7 +314,11 @@ static void new_settings(const mp_release *r, FILE *f) {
             int first = 1;
             for (int j = 0; j < (want->t == MP_ARR ? want->n : 1); j++) {
                 const mp_jval *v = want->t == MP_ARR ? want->items[j] : want;
-                fprintf(f, "%s%s", first ? "" : "|", v->t == MP_BOOL ? (v->b ? "1" : "0") : v->t == MP_STR ? v->str : "");
+                /* the host writes an integer condition as the number it is (plan.ts) */
+                if (v->t == MP_BOOL) fprintf(f, "%s%s", first ? "" : "|", v->b ? "1" : "0");
+                else if (v->t == MP_NUM) fprintf(f, "%s%d", first ? "" : "|", (int)v->num);
+                else if (v->t == MP_STR) fprintf(f, "%s%s", first ? "" : "|", v->str);
+                else fprintf(f, "%s", first ? "" : "|");
                 first = 0;
             }
             fprintf(f, "\n");
