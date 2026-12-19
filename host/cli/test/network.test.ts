@@ -27,6 +27,9 @@ test("tg config network refuses channel_5g=off with hotspot_5g=on in the refused
 test("tg network turns flags into checked settings", () => {
   assert.deepEqual(networkChanges(flags({ mode: "join", ssid: "home net", psk: "", channel: "11" })),
     { mode: "join", ssid: "home net", psk: "", channel: 11 });
+  assert.deepEqual(networkChanges(flags({ mode: "join", internet: "on" })), { mode: "join", internet: true });
+  assert.deepEqual(networkChanges(flags({ mode: "join", internet: "off" })), { mode: "join", internet: false });
+  assert.throws(() => networkChanges(flags({ internet: "yes" })), /--internet must be on or off/);
   assert.throws(() => networkChanges(flags({ mode: "ap" })), /--mode must be hotspot or join/);
   assert.throws(() => networkChanges(flags({ psk: "short" })), /--psk must be empty .* or 8 to 63/);
   assert.throws(() => networkChanges(flags({ ssid: "a".repeat(33) })), /--ssid must be 1 to 32 bytes/);

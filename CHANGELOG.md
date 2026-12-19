@@ -84,6 +84,10 @@ Newest first.
   the default, or the nearest value in range, in its place (still so when the goggles' settings file
   cannot be read). It also takes the secret marks from the installed version, so it no longer needs
   the mod's checkout to show a setting.
+- Network 0.4.0: Internet over the join gives every program the joined network's default route and
+  DNS (off by default; Screen Cast needs only the link), so a mod on the goggles can reach the
+  internet. Shown in the mod's page, `tg network` and `tg config network`.
+- Screen Cast 0.5.0 requires `network ^0.3.0`.
 - Web app: centralize update, star, and status colors in CSS tokens and share mod icons across catalog and overview.
 - USB mode: two identical link interfaces (9 and 10) instead of control 0, control 1 and video
   (bcdDevice 0x0542); hosts claim the lowest free one, the web app only the first (held by another

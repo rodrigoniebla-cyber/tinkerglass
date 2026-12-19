@@ -449,32 +449,110 @@ test("udhcpc's script: a lease that cannot be recorded fails the event (the hold
   assert.deepEqual(driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600" }, "dhcp", "bound"), ["rc=1"]);
 });
 
+test("internet: off by default, the join records no router or DNS and sets no default route", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\n" });
+  driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600", router: "192.168.1.1", dns: "192.168.1.1 8.8.8.8" }, "dhcp", "bound");
+  const lease = file(e, "dhcp.lease").trim();
+  assert.match(lease, /^ifname=wlan0 ip=192\.168\.1\.50 secs=3600 got=\d+$/);
+  assert.ok(!lease.includes("router="), "no router recorded without internet");
+  assert.ok(!lease.includes("dns="), "no DNS recorded without internet");
+  assert.ok(!commands(e).some((l) => l.includes("route")), "no route set without internet");
+});
+
+test("internet: on, the join records router and DNS, and the bring-up sets the DHCP router as the default route", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5180\n");
+  driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600", router: "192.168.1.1", dns: "192.168.1.1 8.8.8.8" }, "dhcp", "bound");
+  assert.match(file(e, "dhcp.lease"), /^ifname=wlan0 ip=192\.168\.1\.50 secs=3600 got=\d+ router=192\.168\.1\.1 dns=192\.168\.1\.1 8\.8\.8\.8\n$/);
+  assert.ok(!commands(e).some((l) => l.includes("route")), "the script only records; join_up sets the route");
+  // the lease the script recorded is what the join reads back for its route
+  assert.match(drive(e, "up")[0], /^rc=0 /);
+  assert.ok(commands(e).includes(`/system/bin/ip route add default via 192.168.1.1 dev wlan0 metric ${contract.wifi.internet_metric}`),
+    commands(e).join("\n"));
+  // and the DNS servers to netd's resolver (the goggles have no resolv.conf)
+  assert.ok(commands(e).includes("/system/bin/ndc resolver setnetdns 0  192.168.1.1 8.8.8.8"), commands(e).join("\n"));
+  // and taking the link down removes both
+  drive(e, "down");
+  assert.ok(commands(e).includes("/system/bin/ip route del default dev wlan0"), commands(e).join("\n"));
+  assert.ok(commands(e).includes("/system/bin/ndc resolver clearnetdns 0"), commands(e).join("\n"));
+});
+
+test("internet: a join with it on sets the route from the lease and publishes router and DNS; down removes it", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5180\n");
+  // the dry run's join does not run udhcpc, so its lease (with the router and DNS the script records) is
+  // written here before the bring-up reads it
+  writeFileSync(join(e.run, "dhcp.lease"), `ifname=wlan0 ip=192.168.1.50 secs=3600 got=${monoMs()} router=192.168.1.1 dns=192.168.1.1 8.8.8.8\n`);
+  const up = cli(e, "up");
+  assert.equal(up.code, 0, up.err);
+  const st = fields(readFileSync(stateFile(e), "utf8"));
+  assert.equal(st.router, "192.168.1.1");
+  assert.equal(st.dns, "192.168.1.1 8.8.8.8");
+  assert.ok(commands(e).some((l) => l === `/system/bin/ip route add default via 192.168.1.1 dev wlan0 metric ${contract.wifi.internet_metric}`),
+    commands(e).join("\n"));
+  assert.ok(commands(e).some((l) => l === "/system/bin/ndc resolver setnetdns 0  192.168.1.1 8.8.8.8"), commands(e).join("\n"));
+  // down removes the default route on the interface and the resolver's servers
+  const down = cli(e, "down");
+  assert.equal(down.code, 0, down.err);
+  assert.ok(commands(e).some((l) => l === "/system/bin/ip route del default dev wlan0"), commands(e).join("\n"));
+  assert.ok(commands(e).some((l) => l === "/system/bin/ndc resolver clearnetdns 0"), commands(e).join("\n"));
+});
+
+test("internet: a join with it on and no router in the lease still comes up, without router or DNS in the state", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5180\n");
+  writeFileSync(join(e.run, "dhcp.lease"), `ifname=wlan0 ip=192.168.1.50 secs=3600 got=${monoMs()}\n`);
+  const up = cli(e, "up");
+  assert.equal(up.code, 0, up.err);
+  const st = fields(readFileSync(stateFile(e), "utf8"));
+  assert.equal(st.state, "up");
+  assert.equal(st.router, undefined);
+  assert.equal(st.dns, undefined);
+  assert.ok(!commands(e).some((l) => l.includes("route")), "no route without a router");
+  assert.ok(!commands(e).some((l) => l.includes("setnetdns")), "no DNS without a router");
+  cli(e, "down");
+});
+
+test("internet: a lease whose router is gone and DNS list is empty records neither, and the holder's sync follows", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5180\n");
+  writeFileSync(join(e.run, "dhcp.lease"), `ifname=wlan0 ip=192.168.1.50 secs=3600 got=${monoMs()} dns=1.1.1.1 8.8.8.8\n`);
+  // a lease with DNS but no router: the gateway is not the first DNS server
+  const up = cli(e, "up");
+  assert.equal(up.code, 0, up.err);
+  const st = fields(readFileSync(stateFile(e), "utf8"));
+  assert.equal(st.router, undefined, "no router: the DNS list is not the gateway");
+  assert.equal(st.dns, "1.1.1.1 8.8.8.8");
+  assert.ok(!commands(e).some((l) => l.includes("route add")), "no default route without a router");
+  cli(e, "down");
+});
+
 /** CLOCK_BOOTTIME in ms, the clock the program records leases on */
 const monoMs = () => Number(execFileSync(BIN, ["now"], { encoding: "utf8" }));
 
 test("the lease: the script records it, the holder renews the same address at half time, a renewal keeps the address", () => {
   const e = fakeRoot();
   driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600" }, "dhcp", "bound");
-  const [ifname, ip, secs] = file(e, "dhcp.lease").trim().split(" ");
-  assert.deepEqual([ifname, ip, secs], ["wlan0", "192.168.1.50", "3600"]);
+  const lease = file(e, "dhcp.lease").trim();
+  assert.match(lease, /^ifname=wlan0 ip=192\.168\.1\.50 secs=3600 got=\d+$/);
   // not yet half way: nothing runs
   assert.deepEqual(drive(e, "keep"), ["rc=1"]);
   assert.equal(commands(e).filter((l) => l.includes("udhcpc")).length, 0);
   // a 60 s lease obtained 40 s ago: past half time, the renewal is tried; not yet run out, the link holds
-  writeFileSync(join(e.run, "dhcp.lease"), `wlan0 192.168.1.50 60 ${monoMs() - 40000}\n`);
+  writeFileSync(join(e.run, "dhcp.lease"), `ifname=wlan0 ip=192.168.1.50 secs=60 got=${monoMs() - 40000}\n`);
   assert.deepEqual(drive(e, "keep"), ["rc=1"]);
   assert.equal(commands(e).at(-1), `/system/xbin/busybox udhcpc -n -q -t 4 -T 3 -r 192.168.1.50 -i wlan0 -s ${BIN}`);
   const before = commands(e).length;
   assert.deepEqual(driveEnv(e, { interface: "wlan0", TG_DHCP_RENEWING: "1" }, "dhcp", "deconfig"), ["rc=0"]);
   assert.equal(commands(e).length, before);
   // run out: the link is lost, nothing more is asked
-  writeFileSync(join(e.run, "dhcp.lease"), `wlan0 192.168.1.50 1 ${monoMs() - 5000}\n`);
+  writeFileSync(join(e.run, "dhcp.lease"), `ifname=wlan0 ip=192.168.1.50 secs=1 got=${monoMs() - 5000}\n`);
   assert.deepEqual(drive(e, "keep"), ["rc=0"]);
   assert.equal(commands(e).length, before);
   // no lease recorded, or one without an end: nothing to go by, the link is not kept
   const none = fakeRoot();
   assert.deepEqual(drive(none, "keep"), ["rc=0"]);
-  writeFileSync(join(none.run, "dhcp.lease"), "wlan0 192.168.1.50 0 1\n");
+  writeFileSync(join(none.run, "dhcp.lease"), "ifname=wlan0 ip=192.168.1.50 secs=0 got=1\n");
   assert.deepEqual(drive(none, "keep"), ["rc=0"]);
   assert.deepEqual(commands(none), []);
 });
@@ -1250,7 +1328,7 @@ test("udhcpc's script: a lease record that cannot be replaced is kept whole, nev
 
 test("JOIN: a lease record a dead holder left is dropped before DHCP: only this run's counts", () => {
   const e = fakeRoot({ conf: "mode=join\nssid=Home\n" });
-  writeFileSync(join(e.run, "dhcp.lease"), `wlan0 10.0.0.9 3600 ${monoMs()}\n`);
+  writeFileSync(join(e.run, "dhcp.lease"), `ifname=wlan0 ip=10.0.0.9 secs=3600 got=${monoMs()}\n`);
   assert.deepEqual(drive(e, "up"), ["rc=0 wlan0", "ip=192.168.1.50"]);
   assert.ok(!existsSync(join(e.run, "dhcp.lease")));
 });

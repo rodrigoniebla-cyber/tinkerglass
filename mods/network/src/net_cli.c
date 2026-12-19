@@ -40,6 +40,8 @@ typedef struct {
     long since;
     char band[8];               /* the Wi-Fi band setting the link came up with */
     char country[3];
+    char router[INET_ADDRSTRLEN];   /* a joined link with internet: the default route's gateway, "" without */
+    char dns[96];                   /* a joined link with internet: the DHCP DNS servers, space-separated */
 } state_t;
 
 static volatile sig_atomic_t g_stop;
@@ -137,6 +139,8 @@ static int state_read(state_t *s) {
         else if (!strcmp(l, "since")) s->since = strtol(eq, NULL, 10);
         else if (!strcmp(l, "band")) snprintf(s->band, sizeof s->band, "%s", eq);
         else if (!strcmp(l, "country")) snprintf(s->country, sizeof s->country, "%s", eq);
+        else if (!strcmp(l, "router")) snprintf(s->router, sizeof s->router, "%s", eq);
+        else if (!strcmp(l, "dns")) snprintf(s->dns, sizeof s->dns, "%s", eq);
     }
     return s->kind;
 }
@@ -156,8 +160,20 @@ static const char *kind_name(int k) {
 }
 
 static int state_text(char *b, size_t n, const state_t *s) {
-    return snprintf(b, n, "state=%s\nlink=%s\nmode=%s\npid=%ld\nstart=%llu\ninterface=%s\naddress=%s\nssid=%s\nsince=%ld\nband=%s\ncountry=%s\n",
-                    kind_name(s->kind), s->link, s->mode, s->pid, s->start, s->ifname, s->address, s->ssid, s->since, s->band, s->country);
+    int k = snprintf(b, n, "state=%s\nlink=%s\nmode=%s\npid=%ld\nstart=%llu\ninterface=%s\naddress=%s\nssid=%s\nsince=%ld\nband=%s\ncountry=%s\n",
+                     kind_name(s->kind), s->link, s->mode, s->pid, s->start, s->ifname, s->address, s->ssid, s->since, s->band, s->country);
+    if (k < 0 || (size_t)k >= n) return k;
+    if (s->router[0]) {
+        int e = snprintf(b + k, n - (size_t)k, "router=%s\n", s->router);
+        if (e < 0 || (size_t)e >= n - (size_t)k) return -1;
+        k += e;
+    }
+    if (s->dns[0]) {
+        int e = snprintf(b + k, n - (size_t)k, "dns=%s\n", s->dns);
+        if (e < 0 || (size_t)e >= n - (size_t)k) return -1;
+        k += e;
+    }
+    return k;
 }
 
 static int state_store(const state_t *s, int exclusive) {
@@ -322,18 +338,23 @@ static int restart(const state_t *me, const char *want, int held, net_mode_t was
     return ok;
 }
 
-/* the address the link has now, published: a DHCP renewal may have changed it */
-static void publish_address(state_t *me) {
+/* the address the link has now, published: a DHCP renewal may have changed it. 1 when it did */
+static int publish_address(state_t *me) {
     char ip[INET_ADDRSTRLEN];
-    if (wifi_dry_run() || !me->ifname[0] || iface_addr(me->ifname, ip, sizeof ip) || !strcmp(ip, me->address)) return;
+    if (wifi_dry_run() || !me->ifname[0] || iface_addr(me->ifname, ip, sizeof ip) || !strcmp(ip, me->address)) return 0;
     int lock = lock_take(0, 0);     /* busy: the next poll tries again */
-    if (lock < 0) return;
+    if (lock < 0) return 0;
+    int changed = 0;
     state_t cur;
     if (state_names(me, &cur) && cur.kind == ST_UP) {
         snprintf(cur.address, sizeof cur.address, "%s", ip);
-        if (state_store(&cur, 0) == 0) snprintf(me->address, sizeof me->address, "%s", ip);
+        if (state_store(&cur, 0) == 0) {
+            snprintf(me->address, sizeof me->address, "%s", ip);
+            changed = 1;
+        }
     }
     close(lock);
+    return changed;
 }
 
 /* cfg: the settings the link came up with; asked: the configured ones then; want: the mode `up` named, if any.
@@ -371,7 +392,24 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
             say("%s %s: %s, taking it down", me.link, me.mode, why);
             break;
         }
-        publish_address(&me);
+        int readdressed = publish_address(&me);
+        if (cfg->mode == NET_JOIN && cfg->internet && me.ifname[0]) {
+            /* a new address dropped the interface's routes with the old one: the default route goes back */
+            if (readdressed) join_internet_readd(me.ifname);
+            /* a renewal can change the router or the DNS list, or remove either: publish what changed */
+            if (join_internet_sync(me.ifname, me.router, sizeof me.router, me.dns, sizeof me.dns)) {
+                int l = lock_take(0, 0);
+                if (l >= 0) {
+                    state_t cur;
+                    if (state_names(&me, &cur) && cur.kind == ST_UP) {
+                        snprintf(cur.router, sizeof cur.router, "%s", me.router);
+                        snprintf(cur.dns, sizeof cur.dns, "%s", me.dns);
+                        state_store(&cur, 0);
+                    }
+                    close(l);
+                }
+            }
+        }
         status_publish(1);
     }
     int lock;
@@ -564,6 +602,10 @@ static int cmd_up(const char *want, int restarting, int was) {
         snprintf(mine.ifname, sizeof mine.ifname, "%s", addr.ifname);
         snprintf(mine.address, sizeof mine.address, "%s", addr.ip);
         if (cfg.mode == NET_AP && cfg.channel > 14) memcpy(mine.country, cfg.country, sizeof mine.country);
+        if (cfg.mode == NET_JOIN && cfg.internet) {
+            snprintf(mine.router, sizeof mine.router, "%s", addr.router);
+            snprintf(mine.dns, sizeof mine.dns, "%s", addr.dns);
+        }
         mine.kind = ST_UP;
         mine.starter_pid = starter.pid;
         mine.starter_start = starter.start;
@@ -719,7 +761,8 @@ static int cmd_down(const state_t *want) {
     if (k != ST_NONE && !(state_read(&after) != ST_NONE && same_holder(&after, &s))) s.ifname[0] = 0;
     if (s.kind != ST_NONE && s.ifname[0]) {
         const net_link_t *l = link_named(s.link);
-        if (l) l->adopt(s.ifname);
+        /* a dns= record means the holder had set netd's resolver: this teardown clears it as its own */
+        if (l) l->adopt(s.ifname, s.dns[0] != 0);
     }
     links_down();
     state_remove();

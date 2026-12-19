@@ -109,6 +109,7 @@ static void config_load(net_cfg_t *c, int mode) {
     if (cfg_value(text, "band", v, sizeof v)) band_parse(v, &c->band);
     if (!cfg_value(text, "country", v, sizeof v) || !*v) strcpy(v, TG_WIFI_FALLBACK_COUNTRY);
     if (country_ok(v)) memcpy(c->country, v, sizeof c->country);
+    c->internet = cfg_value(text, "internet", v, sizeof v) && !strcmp(v, "1");
 }
 
 void net_config_mode(net_cfg_t *c, net_mode_t mode) { config_load(c, (int)mode); }
@@ -140,5 +141,6 @@ int net_cfg_check(const net_cfg_t *c, char *err, size_t n) {
 
 int net_cfg_same(const net_cfg_t *a, const net_cfg_t *b) {
     if (a->mode != b->mode || strcmp(a->ssid, b->ssid) || strcmp(a->psk, b->psk) || (a->mode == NET_JOIN && a->band != b->band)) return 0;
+    if (a->mode == NET_JOIN && a->internet != b->internet) return 0;
     return a->mode != NET_AP || (a->channel == b->channel && (a->channel <= 14 || !strcmp(a->country, b->country)));
 }

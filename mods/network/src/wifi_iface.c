@@ -154,10 +154,78 @@ int iface_prefix(const char *ifname) {
     return __builtin_popcount(((const struct sockaddr_in *)&ifr.ifr_netmask)->sin_addr.s_addr);
 }
 
-/* no address, link down; best effort */
+/* no address, link down; best effort. DNS is cleared only when this link set it: an internet-off
+ * join or a hotspot never touched netd's resolver, and clearing it would take DNS from programs
+ * that did not get theirs from us. */
 void iface_reset(const char *ifname) {
     const char *flush[] = { TG_WIFI_IP, "addr", "flush", "dev", ifname, NULL };
     const char *down[] = { TG_WIFI_IP, "link", "set", ifname, "down", NULL };
+    iface_internet_off(ifname);
+    if (iface_dns_owned()) iface_dns_off();
     sys_run(flush, RESET_MS, NULL, 0);
     sys_run(down, RESET_MS, NULL, 0);
+}
+
+/* The joined link as the goggles' internet: the DHCP router as the default route at TG_WIFI_INTERNET_METRIC
+ * (a host's route on another interface, or on the USB link, still wins: lower metric), replacing a route an
+ * earlier lease of this interface left (a renewal can hand out another router). 0 when set. */
+int iface_internet(const char *ifname, const char *router) {
+    if (!router || !*router || strspn(router, "0123456789.") != strlen(router) || strchr(router, '.') == NULL) {
+        fprintf(stderr, "network: no usable router (%s): the internet route was not set\n", router ? router : "");
+        return -1;
+    }
+    char b[128], metric[16];
+    /* one argument per token: the toybox ip on the goggles does not split a route spec given as one */
+    snprintf(metric, sizeof metric, "%d", TG_WIFI_INTERNET_METRIC);
+    const char *del[] = { TG_WIFI_IP, "route", "del", "default", "dev", ifname, NULL };
+    const char *add[] = { TG_WIFI_IP, "route", "add", "default", "via", router, "dev", ifname, "metric", metric, NULL };
+    sys_run(del, TG_WIFI_CMD_MS, b, sizeof b);
+    return sys_run(add, TG_WIFI_CMD_MS, b, sizeof b) == 0 ? 0 : -1;
+}
+
+/* the default route this link set, if it is still on that interface; best effort */
+void iface_internet_off(const char *ifname) {
+    const char *del[] = { TG_WIFI_IP, "route", "del", "default", "dev", ifname, NULL };
+    sys_run(del, TG_WIFI_CMD_MS, NULL, 0);
+}
+
+/* Whether this program's link set netd's resolver. The holder and its DHCP script are separate
+ * programs, so it is the state file's record that carries it across, not a variable. */
+static int g_dns_owned;
+
+int iface_dns_owned(void) { return g_dns_owned; }
+void iface_dns_own(int owned) { g_dns_owned = owned; }
+
+/* The lease's DNS servers where the C library looks for them. There is no resolv.conf on the goggles: netd's
+ * resolver holds them, and a program asks it through bionic (libcurl's getaddrinfo included). ndc is netd's own
+ * client; the net id is the one the default network has (dns_netid, 0). 0 when set. */
+int iface_dns(const char *dns) {
+    if (!dns || !*dns) return -1;
+    char netid[16];
+    snprintf(netid, sizeof netid, "%d", TG_WIFI_DNS_NETID);
+    const char *argv[10];
+    int n = 0;
+    argv[n++] = TG_WIFI_NDC;
+    argv[n++] = "resolver";
+    argv[n++] = "setnetdns";
+    argv[n++] = netid;
+    argv[n++] = "";
+    char servers[96];
+    snprintf(servers, sizeof servers, "%s", dns);
+    for (char *s = strtok(servers, " "); s && n < 9; s = strtok(NULL, " "))
+        if (strspn(s, "0123456789.") == strlen(s) && strchr(s, '.')) argv[n++] = s;
+    argv[n] = NULL;
+    if (n <= 5) return -1;
+    if (sys_run(argv, TG_WIFI_CMD_MS, NULL, 0) != 0) return -1;
+    g_dns_owned = 1;
+    return 0;
+}
+
+/* what iface_dns set; best effort */
+void iface_dns_off(void) {
+    char netid[16];
+    snprintf(netid, sizeof netid, "%d", TG_WIFI_DNS_NETID);
+    const char *argv[] = { TG_WIFI_NDC, "resolver", "clearnetdns", netid, NULL };
+    sys_run(argv, TG_WIFI_CMD_MS, NULL, 0);
+    g_dns_owned = 0;
 }

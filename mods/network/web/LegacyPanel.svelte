@@ -168,6 +168,10 @@
         </select>
         <span class="muted">A DJI O3 sends video on 5.725 to 5.850 GHz and listens on 2.4 GHz: choose 5 GHz channels 36 to 48 while flying.</span>
       </label>
+      <label class="small field"><span>Internet over the join</span>
+        <input id="network-internet" type="checkbox" checked={n.internet} disabled={locked} onchange={(e) => save("internet", e.currentTarget.checked)} />
+        <span class="muted">Give every program the joined network's router (default route) and DNS. Needed by the Marketplace mod to reach the proxy; off, the link only reaches the goggles' own address (Screen Cast). A route on another interface stays preferred.</span>
+      </label>
     {/if}
   </div>
 

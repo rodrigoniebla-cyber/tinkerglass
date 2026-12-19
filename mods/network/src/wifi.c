@@ -55,6 +55,8 @@ int wifi_up(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a
 void wifi_down(void) {
     int ours = daemons_stop(TG_WIFI_DOWN_MS);
     int mine = g_used || ours;
+    /* DNS is cleared only when this link set it (iface_reset); an adopted link inherits that from the
+     * state file's dns= record, through wifi_dns_owned below */
     if (mine && !proc_find("hostapd") && !proc_find("wpa_supplicant") && (g_if[0] || iface_find(g_if, sizeof g_if) == 0))
         iface_reset(g_if);
     static const char *const files[] = { "hostapd.conf", "wpa_supplicant.conf", "dnsmasq.conf", "dnsmasq.leases", DHCP_LEASE_FILE };
@@ -67,11 +69,13 @@ void wifi_down(void) {
     g_if[0] = 0;
 }
 
-/* only a name this link could have used: a damaged state file names nothing else */
-void wifi_adopt(const char *ifname) {
+/* only a name this link could have used: a damaged state file names nothing else. dns_owned: the dead
+ * holder had set netd's resolver, so this teardown clears it as its own */
+void wifi_adopt(const char *ifname, int dns_owned) {
     if (iface_wifi(ifname)) {
         snprintf(g_if, sizeof g_if, "%s", ifname);
         g_used = 1;
+        if (dns_owned) iface_dns_own(1);
     }
 }
 

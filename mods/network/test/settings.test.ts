@@ -73,7 +73,17 @@ test("the join band does not restrict the hotspot and leaving country empty is v
 test("stored values read as the program reads them", () => {
   assert.deepEqual(fromConfig({}), DEFAULTS);
   assert.deepEqual(fromConfig({ mode: "join", ssid: "home", psk: "", channel: "20", channel_5g: "44", band: "5low", country: "JP" }),
-    { mode: "join", ssid: "home", psk: "", ap_ssid: DEFAULTS.ap_ssid, ap_psk: DEFAULTS.ap_psk, hotspot_5g: true, channel: 13, channel_5g: "44", band: "5low", country: "JP" });
+    { mode: "join", ssid: "home", psk: "", ap_ssid: DEFAULTS.ap_ssid, ap_psk: DEFAULTS.ap_psk, hotspot_5g: true, channel: 13, channel_5g: "44", band: "5low", internet: false, country: "JP" });
+  // internet: a stored 1 on, anything else off (the program reads only "1")
+  assert.equal(fromConfig({}).internet, false);
+  assert.equal(fromConfig({ internet: "1" }).internet, true);
+  assert.equal(fromConfig({ internet: "0" }).internet, false);
+  assert.equal(fromConfig({ internet: "on" }).internet, false);
+  assert.equal(invalid("internet", "1"), null);
+  assert.equal(invalid("internet", "0"), null);
+  assert.match(invalid("internet", "yes")!, /must be on or off/);
+  assert.deepEqual(toConfig({ internet: true }), { internet: "1" });
+  assert.equal(problems({ ...DEFAULTS, internet: true, mode: "hotspot" }).internet, undefined, "internet is a join setting; a hotspot ignores it");
   assert.equal(fromConfig({ mode: "mesh" }).mode, "hotspot");
   assert.equal(fromConfig({ mode: "ap" }).mode, "hotspot", "ap was the stored name of the hotspot");
   assert.equal(fromConfig({ mode: "off" }).mode, "hotspot", "off was a mode until 0.3.0");

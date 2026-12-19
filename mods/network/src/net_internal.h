@@ -24,11 +24,14 @@ typedef struct {
     int channel;                /* ap only: channel_5g when set, else channel */
     wifi_band_t band;
     char country[3];            /* a 5 GHz hotspot's regulatory country (hostapd country_code); "" when unset */
+    int internet;               /* join only: route every process's traffic through the link (setting "internet") */
 } net_cfg_t;
 
 typedef struct {
     char ifname[IFNAMSIZ];
     char ip[INET_ADDRSTRLEN];
+    char router[INET_ADDRSTRLEN];   /* join with internet: the DHCP router, "" without one */
+    char dns[96];                   /* join with internet: the DHCP DNS servers, comma-separated, "" without */
 } net_addr_t;
 
 /* One kind of link. Each mode names the link that brings it up: ap and join are Wi-Fi; a USB
@@ -50,7 +53,7 @@ typedef struct {
     int (*alive)(const net_cfg_t *c, char *why, size_t n);
     /* the interface a holder that died without its teardown had configured (the state file's record): the
      * next down resets it like its own, with the same check for another owner (DJI's Wi-Fi) */
-    void (*adopt)(const char *ifname);
+    void (*adopt)(const char *ifname, int dns_owned);
 } net_link_t;
 
 const net_link_t *link_of(net_mode_t mode);
@@ -134,6 +137,16 @@ int iface_flush(const char *ifname, char *err, size_t n);
 int iface_add(const char *ifname, const char *cidr, char *err, size_t n);
 int iface_up(const char *ifname, char *err, size_t n);
 void iface_reset(const char *ifname);
+/* a joined link as the goggles' internet (setting "internet"): the DHCP router as the default route at
+ * TG_WIFI_INTERNET_METRIC; 0 set, -1 without a usable router (the link still comes up) */
+int iface_internet(const char *ifname, const char *router);
+void iface_internet_off(const char *ifname);
+/* the lease's DNS servers for every program: netd's resolver has no resolv.conf to read (dns_netid) */
+int iface_dns(const char *dns);
+void iface_dns_off(void);
+/* whether this run set netd's resolver: down clears it only then (an internet-off join never did) */
+int iface_dns_owned(void);
+void iface_dns_own(int owned);
 
 /* wifi.c: refuses, touching nothing, while a hostapd or wpa_supplicant runs. alive: the daemon runs and a join
  * is associated (or reassociating for a bounded time) and still inside its band (the firmware roams without
@@ -141,12 +154,14 @@ void iface_reset(const char *ifname);
 int wifi_up(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a, char *err, size_t n);
 void wifi_down(void);
 int wifi_alive(const net_cfg_t *c, char *why, size_t n);
-void wifi_adopt(const char *ifname);
+void wifi_adopt(const char *ifname, int dns_owned);
 
 /* wifi_ap.c, wifi_join.c: a->ifname is set; they set a->ip */
 int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_keep(void);
+int join_internet_sync(const char *ifname, char *router, size_t rn, char *dns, size_t dn);
+int join_internet_readd(const char *ifname);
 /* wpa_supplicant reports wpa_state=COMPLETED */
 int join_associated(const char *ifname);
 /* the frequency (MHz) wpa_supplicant reports the join on, 0 when it reports none; lo and hi: the channel it

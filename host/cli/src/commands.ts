@@ -754,7 +754,7 @@ readingOptions(program.command("config").description("show or change a mod's set
       if (mod === "network") {
         const problems = networkProblems(values);
         if (problems.length) throw new ConfigRefused(mod, problems);
-        const enums = Object.entries(values).filter(([k]) => ["mode", "band", "channel_5g", "hotspot_5g", "country"].includes(k));
+        const enums = Object.entries(values).filter(([k]) => ["mode", "band", "channel_5g", "hotspot_5g", "internet", "country"].includes(k));
         if (values.channel_5g === "off") delete values.channel_5g;
         Object.assign(values, toConfig(networkChanges(Object.fromEntries(enums))));
       }

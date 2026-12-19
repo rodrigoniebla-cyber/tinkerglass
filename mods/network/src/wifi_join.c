@@ -170,15 +170,35 @@ typedef struct {
     char ifname[IFNAMSIZ], ip[INET_ADDRSTRLEN];
     long secs;
     long long got;
+    char router[INET_ADDRSTRLEN];   /* with internet: the DHCP router, "" without one */
+    char dns[96];                   /* with internet: the DHCP DNS servers, space-separated */
 } lease_t;
 
-/* the lease the script recorded; -1 when there is none or it is malformed */
+/* the lease the script recorded; -1 when there is none or it is malformed. Fields are keyed
+ * ("ifname=… router=… dns=…"): a router and a DNS list are both space-separated, so position alone
+ * could not tell them apart. */
 static int lease_read(lease_t *l) {
-    char p[NET_PATH_MAX], b[128];
+    char p[NET_PATH_MAX], b[384];
+    memset(l, 0, sizeof *l);
     sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
-    if (sys_read(p, b, sizeof b) <= 0 || sscanf(b, "%15s %15s %ld %lld", l->ifname, l->ip, &l->secs, &l->got) != 4 || l->secs <= 0)
-        return -1;
-    return 0;
+    if (sys_read(p, b, sizeof b) <= 0) return -1;
+    int got_if = 0, got_ip = 0, got_secs = 0, got_at = 0;
+    char *save = NULL;
+    for (char *t = strtok_r(b, " \n", &save); t; t = strtok_r(NULL, " \n", &save)) {
+        char *eq = strchr(t, '=');
+        if (!eq) continue;
+        *eq = 0;
+        const char *v = eq + 1;
+        if (!strcmp(t, "ifname")) { snprintf(l->ifname, sizeof l->ifname, "%s", v); got_if = 1; }
+        else if (!strcmp(t, "ip")) { snprintf(l->ip, sizeof l->ip, "%s", v); got_ip = 1; }
+        else if (!strcmp(t, "secs")) { l->secs = atol(v); got_secs = 1; }
+        else if (!strcmp(t, "got")) { l->got = atoll(v); got_at = 1; }
+        else if (!strcmp(t, "router")) {
+            if (strspn(v, "0123456789.") == strlen(v) && strchr(v, '.'))
+                snprintf(l->router, sizeof l->router, "%s", v);
+        } else if (!strcmp(t, "dns")) snprintf(l->dns, sizeof l->dns, "%s", v);
+    }
+    return got_if && got_ip && got_secs && got_at && l->secs > 0 ? 0 : -1;
 }
 
 /* udhcpc ignores its script's exit status: the lease counts once the script recorded it, for this interface. A
@@ -187,17 +207,21 @@ static int lease(const net_cfg_t *c, const char *ifname, char *ip, size_t ipn, c
     char self[NET_PATH_MAX], p[NET_PATH_MAX];
     if (self_path(self, sizeof self, err, n)) return -1;
     sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
-    unlink(p);
+    /* the dry run's udhcpc is not run: a lease the test wrote there stands in for the script's record */
+    if (!wifi_dry_run()) unlink(p);
     const char *argv[] = { TG_WIFI_BUSYBOX, "udhcpc", "-n", "-q", "-t", "4", "-T", "3", "-i", ifname, "-s", self, NULL };
     char out[256], what[96];
+    /* the script is this program run again: tell it the mode this run is in, which `up join` may have
+     * chosen over the stored one (the script cannot see the holder's settings) */
+    setenv("TG_NETWORK_MODE", c->mode == NET_JOIN ? "join" : "hotspot", 1);
     int rc = sys_run_stoppable(argv, TG_WIFI_JOIN_DHCP_MS, out, sizeof out);
     lease_t l;
-    if (rc == 0 && wifi_dry_run()) {
-        snprintf(ip, ipn, "192.168.1.50");
-        return 0;
-    }
     if (rc == 0 && lease_read(&l) == 0 && !strcmp(l.ifname, ifname)) {
         snprintf(ip, ipn, "%s", l.ip);
+        return 0;
+    }
+    if (rc == 0 && wifi_dry_run()) {
+        snprintf(ip, ipn, "192.168.1.50");
         return 0;
     }
     snprintf(what, sizeof what, "getting a DHCP lease from \"%s\"", c->ssid);
@@ -262,5 +286,48 @@ int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n) {
                             c->ssid, band_name(c->band));
     }
     snprintf(a->ip, sizeof a->ip, "%s", ip);
+    if (c->internet) {
+        lease_t l;
+        if (lease_read(&l) == 0) {
+            snprintf(a->router, sizeof a->router, "%s", l.router);
+            snprintf(a->dns, sizeof a->dns, "%s", l.dns);
+        }
+        if (a->router[0] && iface_internet(ifname, a->router) < 0) a->router[0] = 0;
+        if (a->dns[0] && iface_dns(a->dns) < 0) a->dns[0] = 0;
+    }
     return 0;
+}
+
+/* The holder's half of the internet route: a renewal can hand out another router or DNS, or none, and
+ * the default route must follow it. Reads the lease record; a changed router replaces the route, a removed
+ * one drops it, and the caller publishes the state again. Returns 1 when either field changed. */
+int join_internet_sync(const char *ifname, char *router, size_t rn, char *dns, size_t dn) {
+    lease_t l;
+    if (lease_read(&l)) return 0;
+    int changed = 0;
+    if (strcmp(router, l.router) != 0) {
+        /* an empty router is a lease without one: the route it set is gone from the lease too */
+        if (l.router[0] ? iface_internet(ifname, l.router) == 0 : (iface_internet_off(ifname), 1)) {
+            snprintf(router, rn, "%s", l.router);
+            changed = 1;
+        }
+    }
+    if (strcmp(dns, l.dns) != 0) {
+        /* netd keeps the latest: an empty list clears what this link set, a new one replaces it */
+        int ok = l.dns[0] ? iface_dns(l.dns) == 0 : (iface_dns_off(), 1);
+        if (ok) {
+            snprintf(dns, dn, "%s", l.dns);
+            changed = 1;
+        }
+    }
+    return changed;
+}
+
+/* A renewal that replaced the address drops the interface's routes with it (the kernel removes them when
+ * the last address goes), so the default route has to be put back even when the router did not change.
+ * 0 when there is nothing to reinstall. */
+int join_internet_readd(const char *ifname) {
+    lease_t l;
+    if (lease_read(&l) || !l.router[0]) return 0;
+    return iface_internet(ifname, l.router);
 }

@@ -3,9 +3,9 @@
   "sdk": "^1.1.0",
   "id": "network",
   "name": "Network",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "summary": "The goggles on a network: their own Wi-Fi hotspot, or a Wi-Fi network they join.",
-  "description": "Brings a network link up and takes it down again, for other mods: Screen Cast streams over it. Today the link is Wi-Fi: a hotspot (the goggles host their own network, 192.168.4.1) on 2.4 or 5 GHz, or a network they join, optionally kept to one band. It loads the Unisoc driver when it is not loaded, runs hostapd and dnsmasq (hotspot) or wpa_supplicant and DHCP (join), and refuses, touching nothing, while DJI's own Wi-Fi is on. The switch at the top of its page (More → tinkerglass → Mods → Network) starts and stops it (nothing else turns it on or off), and the page says why when a link does not come up; once up it stays up until you stop it, the session ends, its daemon dies, or a joined network moves out of the band. Programs ask it through mods/network/bin/network (up, down, status, signal) and read its state file; the format is in the mod's README. The hotspot has a default password: change it.",
+  "description": "Brings a network link up and takes it down again, for other mods: Screen Cast streams over it, and the Marketplace installs mods over it. Today the link is Wi-Fi: a hotspot (the goggles host their own network, 192.168.4.1) on 2.4 or 5 GHz, or a network they join, optionally kept to one band. It loads the Unisoc driver when it is not loaded, runs hostapd and dnsmasq (hotspot) or wpa_supplicant and DHCP (join), and refuses, touching nothing, while DJI's own Wi-Fi is on. The switch at the top of its page (More → tinkerglass → Mods → Network) starts and stops it (nothing else turns it on or off), and the page says why when a link does not come up; once up it stays up until you stop it, the session ends, its daemon dies, or a joined network moves out of the band. With Internet over the join on, a joined link also gives every program the DHCP router as the default route and records its DNS servers, so the goggles reach the internet (off by default: the link then only reaches the goggles' own address). Programs ask it through mods/network/bin/network (up, down, status, signal) and read its state file; the format is in the mod's README. The hotspot has a default password: change it.",
   "authors": ["dmitrii-galantsev"],
   "license": "AGPL-3.0-or-later",
   "links": {
@@ -14,7 +14,7 @@
   "platforms": { "zv902": "1.0.1600" },
   "default": false,
   "maturity": "beta",
-  "capabilities": ["the Wi-Fi radio (loads the sprdwl driver, runs hostapd or wpa_supplicant, dnsmasq and DHCP, and refuses while DJI's own Wi-Fi is on)", "a process of its own that stays while the link is up, and a state file in this mod's run folder"],
+  "capabilities": ["the Wi-Fi radio (loads the sprdwl driver, runs hostapd or wpa_supplicant, dnsmasq and DHCP, and refuses while DJI's own Wi-Fi is on)", "a process of its own that stays while the link is up, and a state file in this mod's run folder", "with Internet over the join on: the joined network's default route and DNS servers for every program on the goggles"],
   "build": {
     "bins": {
       "network": {
@@ -36,6 +36,7 @@
     "channel": { "type": "int", "label": "2.4 GHz channel", "default": 6, "min": 1, "max": 13, "step": 1, "live": true, "when": { "mode": "hotspot", "hotspot_5g": false } },
     "channel_5g": { "type": "enum", "label": "5 GHz channel", "default": "36", "options": ["36", "40", "44", "48"], "live": true, "when": { "mode": "hotspot", "hotspot_5g": true } },
     "band": { "type": "enum", "label": "Join band", "default": "both", "options": ["both", "5low", "5", "24"], "live": true, "when": { "mode": "join" }, "help": "Where to scan and join. both: 2.4 and 5 GHz. 5low: channels 36 to 48. 5: 5 GHz below 5.725 GHz. 24: 2.4 GHz only." },
+    "internet": { "type": "bool", "label": "Internet over the join", "default": false, "live": true, "when": { "mode": "join" }, "help": "Give every program on the goggles a way to the internet through the joined network: its default route and DNS. Off, the link only reaches the goggles' own address (Screen Cast). A route the goggles already have on another interface stays preferred. Needed by the Marketplace mod." },
     "country": { "type": "string", "label": "Hotspot country", "default": "US", "live": true, "when": { "mode": "hotspot" }, "help": "Set the country where you use the 5 GHz hotspot. Empty uses US, not a worldwide regulatory domain." }
   },
   "home": {

@@ -24,15 +24,36 @@ static void lease_drop(void) {
     unlink(p);
 }
 
-/* the lease udhcpc reports (its `lease` seconds); -1 without one: a lease with no recorded end is never renewed */
-static int lease_record(const char *ifname, const char *ip) {
-    char p[NET_PATH_MAX], b[128];
+/* The lease udhcpc reports (its `lease` seconds) and, with internet, its router and DNS servers
+ * (udhcpc's `router` and `dns`, both space-separated lists). Keyed fields, the DNS list last: written
+ * unkeyed, an absent router would make the first DNS server read back as the gateway.
+ * -1 without a lease: a lease with no recorded end is never renewed. */
+static int lease_record(const char *ifname, const char *ip, int internet) {
+    char p[NET_PATH_MAX], b[384];
     const char *secs = getenv("lease");
     long s = secs ? atol(secs) : 0;
     if (s <= 0) return -1;
     sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
-    int k = snprintf(b, sizeof b, "%s %s %ld %lld\n", ifname, ip, s, sys_ms());
-    return k > 0 && (size_t)k < sizeof b ? sys_publish(p, 0644, b, (size_t)k, 0) : -1;
+    int k = snprintf(b, sizeof b, "ifname=%s ip=%s secs=%ld got=%lld", ifname, ip, s, sys_ms());
+    if (k < 0 || (size_t)k >= sizeof b) return -1;
+    if (internet) {
+        const char *router = getenv("router"), *dns = getenv("dns");
+        /* the gateway is the first router in udhcpc's list (RFC 3442: the first is preferred) */
+        char gw[INET_ADDRSTRLEN] = "";
+        if (router) sscanf(router, "%15s", gw);
+        if (gw[0]) {
+            int e = snprintf(b + k, sizeof b - (size_t)k, " router=%s", gw);
+            if (e < 0 || (size_t)e >= sizeof b - (size_t)k) return -1;
+            k += e;
+        }
+        if (dns && *dns) {
+            int e = snprintf(b + k, sizeof b - (size_t)k, " dns=%s", dns);
+            if (e < 0 || (size_t)e >= sizeof b - (size_t)k) return -1;
+            k += e;
+        }
+    }
+    int e = snprintf(b + k, sizeof b - (size_t)k, "\n");
+    return e > 0 && (size_t)e < sizeof b - (size_t)k ? sys_publish(p, 0644, b, (size_t)(k + e), 0) : -1;
 }
 
 int wifi_dhcp_event(int argc, char **argv) {
@@ -53,14 +74,21 @@ int wifi_dhcp_event(int argc, char **argv) {
     }
     const char *ip = getenv("ip");
     if (!ip || !*ip) return 1;
+    /* the mode the run is in, not the stored one: `network up join` starts a join while the saved
+     * mode is hotspot, and the child is execl'd fresh. TG_NETWORK_MODE carries the effective mode. */
+    net_cfg_t cfg;
+    const char *forced = getenv("TG_NETWORK_MODE");
+    if (forced && *forced) net_config_mode(&cfg, mode_parse(forced));
+    else net_config(&cfg);
+    const int internet = cfg.mode == NET_JOIN && cfg.internet;
     char now[INET_ADDRSTRLEN];
     int prefix = prefix_len(getenv("mask"));
     if (!wifi_dry_run() && iface_addr(ifname, now, sizeof now) == 0 && !strcmp(now, ip) && iface_prefix(ifname) == prefix)
-        return lease_record(ifname, ip) ? 1 : 0;
+        return lease_record(ifname, ip, internet) ? 1 : 0;
     lease_drop();
     if (iface_flush(ifname, NULL, 0)) return 1;
     char cidr[64];
     snprintf(cidr, sizeof cidr, "%s/%d", ip, prefix);
     if (iface_add(ifname, cidr, NULL, 0)) return 1;
-    return lease_record(ifname, ip) ? 1 : 0;
+    return lease_record(ifname, ip, internet) ? 1 : 0;
 }
