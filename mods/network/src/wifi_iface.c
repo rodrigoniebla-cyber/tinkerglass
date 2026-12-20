@@ -160,6 +160,8 @@ int iface_prefix(const char *ifname) {
 void iface_reset(const char *ifname) {
     const char *flush[] = { TG_WIFI_IP, "addr", "flush", "dev", ifname, NULL };
     const char *down[] = { TG_WIFI_IP, "link", "set", ifname, "down", NULL };
+    /* best effort, and the ownership record outlives a failure: iface_dns_off keeps it when netd refused, so
+     * the next teardown tries again rather than leaving the servers in netd for good */
     iface_internet_off(ifname);
     if (iface_dns_owned()) iface_dns_off();
     sys_run(flush, RESET_MS, NULL, 0);
@@ -183,10 +185,17 @@ int iface_internet(const char *ifname, const char *router) {
     return sys_run(add, TG_WIFI_CMD_MS, b, sizeof b) == 0 ? 0 : -1;
 }
 
-/* the default route this link set, if it is still on that interface; best effort */
-void iface_internet_off(const char *ifname) {
+/* the default route this link set, if it is still on that interface. 0 when it is gone (also when there was
+ * none), -1 when it is still there: the caller keeps the record and retries. */
+int iface_internet_off(const char *ifname) {
     const char *del[] = { TG_WIFI_IP, "route", "del", "default", "dev", ifname, NULL };
-    sys_run(del, TG_WIFI_CMD_MS, NULL, 0);
+    if (sys_run(del, TG_WIFI_CMD_MS, NULL, 0) == 0) return 0;
+    /* `ip route del` fails when there is no such route: ask whether one is left rather than treat that as a
+     * failure to retry forever */
+    const char *show[] = { TG_WIFI_IP, "route", "show", "default", "dev", ifname, NULL };
+    char out[512] = "";
+    if (sys_run(show, TG_WIFI_CMD_MS, out, sizeof out) != 0) return -1;
+    return strstr(out, "default") ? -1 : 0;
 }
 
 /* Whether this program's link set netd's resolver. The holder and its DHCP script are separate
@@ -221,11 +230,13 @@ int iface_dns(const char *dns) {
     return 0;
 }
 
-/* what iface_dns set; best effort */
-void iface_dns_off(void) {
+/* what iface_dns set. 0 when cleared, -1 when the command failed: ownership stays, so the caller retries and
+ * a later teardown still clears it. */
+int iface_dns_off(void) {
     char netid[16];
     snprintf(netid, sizeof netid, "%d", TG_WIFI_DNS_NETID);
     const char *argv[] = { TG_WIFI_NDC, "resolver", "clearnetdns", netid, NULL };
-    sys_run(argv, TG_WIFI_CMD_MS, NULL, 0);
+    if (sys_run(argv, TG_WIFI_CMD_MS, NULL, 0) != 0) return -1;
     g_dns_owned = 0;
+    return 0;
 }

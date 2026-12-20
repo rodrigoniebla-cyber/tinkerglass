@@ -357,8 +357,9 @@ static int publish_address(state_t *me) {
     return changed;
 }
 
-/* Publish the state's router and DNS after join_internet_sync changed them. 1 when stored (or nothing to
- * store), 0 when the lock was busy or the write failed: the next poll tries again. */
+/* Write the link's router and DNS into the state. 1 when stored (or nothing to store), 0 when the lock was
+ * busy or the write failed: the next poll tries again. The record goes in before netd or the route table is
+ * touched, so a holder that dies in between leaves one its teardown can undo. */
 static int publish_internet(state_t *me) {
     int l = lock_take(0, 0);
     if (l < 0) return 0;
@@ -380,7 +381,8 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
     state_t me = *held;
     long long next = sys_ms() + TG_NETWORK_HOLD_POLL_MS;
     long long lease_id = join_lease_id();     /* the lease whose route is installed */
-    int publish_pending = 0;                  /* router and DNS changed but not yet stored */
+    int publish_pending = 0;                  /* the state's router and DNS are not stored yet */
+    int apply_pending = 0;                    /* the link does not match its stored record yet */
     int restarting = 0;
     while (!g_stop) {
         sys_nap(200);
@@ -412,21 +414,36 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
         }
         publish_address(&me);
         if (cfg->mode == NET_JOIN && cfg->internet && me.ifname[0]) {
-            /* a renewal can change the router or the DNS list, or remove either: install and publish it */
-            char was_router[INET_ADDRSTRLEN];
-            snprintf(was_router, sizeof was_router, "%s", me.router);
-            if (join_internet_sync(me.ifname, me.router, sizeof me.router, me.dns, sizeof me.dns)) publish_pending = 1;
+            /* A renewal can hand out another router or DNS, or none. The state records what the lease wants
+             * before netd or the route table is touched, so a holder that dies between them leaves a record
+             * its teardown can undo (down adopts the link when the state names a dns=). Only once that record
+             * is stored is the link made to match it; a failed command keeps the record and is retried. A DNS
+             * list being withdrawn is cleared in netd first: the record that says this link owns DNS must not
+             * go before the servers are gone, or a holder dying in between would leave them with no record. */
+            char want_router[INET_ADDRSTRLEN], want_dns[96];
+            if (join_internet_want(me.ifname, want_router, sizeof want_router, want_dns, sizeof want_dns) &&
+                (strcmp(want_router, me.router) || strcmp(want_dns, me.dns))) {
+                int clear_ok = (want_dns[0] || !me.dns[0]) || iface_dns_off() == 0;
+                if (clear_ok) {
+                    snprintf(me.router, sizeof me.router, "%s", want_router);
+                    snprintf(me.dns, sizeof me.dns, "%s", want_dns);
+                    publish_pending = 1;
+                }
+            }
+            if (publish_pending && publish_internet(&me)) {
+                publish_pending = 0;
+                apply_pending = 1;      /* the state now says what the link must match */
+            }
+            if (!publish_pending && apply_pending) {
+                if (join_internet_apply(me.ifname, me.router, me.dns) == 0) apply_pending = 0;
+                else say("the link does not match its record yet (%s, %s): retrying", me.router, me.dns);
+            }
             /* A lease the script recorded may have flushed the address, and the kernel drops the interface's
              * routes with it: the default route goes back. The record's id is the trigger, not the address,
              * since a renewal can change the prefix only (the address string is then the same). A failed
              * reinstall is retried on the next poll: the route is still missing. */
             long long id = join_lease_id();
-            if (id >= 0 && id != lease_id) {
-                int routed = strcmp(was_router, me.router) != 0;     /* sync just installed the new router */
-                if (routed || join_internet_readd(me.ifname) == 0) lease_id = id;
-            }
-            /* publishing can fail (the lock is busy, the state cannot be written): retry until it holds */
-            if (publish_pending && publish_internet(&me)) publish_pending = 0;
+            if (id >= 0 && id != lease_id && join_internet_readd(me.ifname) == 0) lease_id = id;
         }
         status_publish(1);
     }

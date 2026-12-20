@@ -140,10 +140,10 @@ void iface_reset(const char *ifname);
 /* a joined link as the goggles' internet (setting "internet"): the DHCP router as the default route at
  * TG_WIFI_INTERNET_METRIC; 0 set, -1 without a usable router (the link still comes up) */
 int iface_internet(const char *ifname, const char *router);
-void iface_internet_off(const char *ifname);
+int iface_internet_off(const char *ifname);
 /* the lease's DNS servers for every program: netd's resolver has no resolv.conf to read (dns_netid) */
 int iface_dns(const char *dns);
-void iface_dns_off(void);
+int iface_dns_off(void);
 /* whether this run set netd's resolver: down clears it only then (an internet-off join never did) */
 int iface_dns_owned(void);
 void iface_dns_own(int owned);
@@ -160,7 +160,8 @@ void wifi_adopt(const char *ifname, int dns_owned);
 int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_keep(void);
-int join_internet_sync(const char *ifname, char *router, size_t rn, char *dns, size_t dn);
+int join_internet_want(const char *ifname, char *router, size_t rn, char *dns, size_t dn);
+int join_internet_apply(const char *ifname, const char *router, const char *dns);
 int join_internet_readd(const char *ifname);
 /* the lease record's id: it changes whenever the script records one, the only time the address and with it
  * the interface's routes may have been flushed. -1 without a record. */

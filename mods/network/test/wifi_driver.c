@@ -71,6 +71,14 @@ int main(int argc, char **argv) {
     } else if (!strcmp(cmd, "readd") && argc == 3) {
         /* readd <ifname>: the default route from the lease, as the holder's poll installs it */
         printf("rc=%d\n", join_internet_readd(argv[2]));
+    } else if (!strcmp(cmd, "want") && argc == 3) {
+        /* want <ifname>: the router and DNS the lease names, as the holder records them */
+        char router[INET_ADDRSTRLEN], dns[96];
+        int ok = join_internet_want(argv[2], router, sizeof router, dns, sizeof dns);
+        printf("rc=%d router=%s dns=%s\n", ok, router, dns);
+    } else if (!strcmp(cmd, "apply") && argc == 5) {
+        /* apply <ifname> <router> <dns>: what the holder's poll does once the state is stored; "" for none */
+        printf("rc=%d\n", join_internet_apply(argv[2], argv[3], argv[4]));
     } else if (!strcmp(cmd, "now")) {
         printf("%lld\n", sys_ms());     /* the clock leases are recorded on */
     } else if (!strcmp(cmd, "assoc") && argc == 3) {

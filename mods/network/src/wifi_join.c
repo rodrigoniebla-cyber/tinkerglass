@@ -318,29 +318,31 @@ int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n) {
     return 0;
 }
 
-/* The holder's half of the internet route: a renewal can hand out another router or DNS, or none, and
- * the default route must follow it. Reads the lease record; a changed router replaces the route, a removed
- * one drops it, and the caller publishes the state again. Returns 1 when either field changed. */
-int join_internet_sync(const char *ifname, char *router, size_t rn, char *dns, size_t dn) {
+/* What the lease now wants: its router and DNS, "" for none. 0 when there is no lease to go by. The holder
+ * writes this into the state before it applies it, so the record exists before netd or the route table is
+ * touched: a holder that dies in between leaves a record its teardown can undo. */
+int join_internet_want(const char *ifname, char *router, size_t rn, char *dns, size_t dn) {
+    (void)ifname;
     lease_t l;
+    router[0] = dns[0] = 0;
     if (lease_read(&l)) return 0;
-    int changed = 0;
-    if (strcmp(router, l.router) != 0) {
-        /* an empty router is a lease without one: the route it set is gone from the lease too */
-        if (l.router[0] ? iface_internet(ifname, l.router) == 0 : (iface_internet_off(ifname), 1)) {
-            snprintf(router, rn, "%s", l.router);
-            changed = 1;
-        }
-    }
-    if (strcmp(dns, l.dns) != 0) {
-        /* netd keeps the latest: an empty list clears what this link set, a new one replaces it */
-        int ok = l.dns[0] ? iface_dns(l.dns) == 0 : (iface_dns_off(), 1);
-        if (ok) {
-            snprintf(dns, dn, "%s", l.dns);
-            changed = 1;
-        }
-    }
-    return changed;
+    snprintf(router, rn, "%s", l.router);
+    snprintf(dns, dn, "%s", l.dns);
+    return 1;
+}
+
+/* Make the link match the record: the router as the default route (an empty one drops it) and the DNS
+ * servers in netd's resolver (an empty list clears them). 0 when all applied, -1 when a command failed:
+ * the caller retries, since the record still says what should be there. */
+int join_internet_apply(const char *ifname, const char *router, const char *dns) {
+    int ok = 1;
+    if (router && *router) {
+        if (iface_internet(ifname, router) < 0) ok = 0;
+    } else if (iface_internet_off(ifname) < 0) ok = 0;
+    if (dns && *dns) {
+        if (iface_dns(dns) < 0) ok = 0;
+    } else if (iface_dns_off() < 0) ok = 0;
+    return ok ? 0 : -1;
 }
 
 /* A renewal that replaced the address drops the interface's routes with it (the kernel removes them when
