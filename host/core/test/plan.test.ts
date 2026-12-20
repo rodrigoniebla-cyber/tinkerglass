@@ -73,6 +73,9 @@ test("bundle round trip verifies hashes and rejects tampering", async () => {
   assert.equal(b.meta.mods.length, 5);
   const invalidSdk = writeBundle({ ...b.meta, sdk: "1" }, b.files);
   await assert.rejects(readBundle(invalidSdk, "local"), /invalid mod SDK version/);
+  // valid SemVer, but longer than the device's 63-byte SDK token: refused before an upload can fail
+  const longSdk = writeBundle({ ...b.meta, sdk: `1.2.3-${"a".repeat(60)}` }, b.files);
+  await assert.rejects(readBundle(longSdk, "local"), /invalid mod SDK version/);
   const zip = writeBundle(b.meta, new Map([...b.files].map(([k, v]) => [k, k === "core/menu.so" ? enc("evil") : v])));
   await assert.rejects(readBundle(zip, "local"), /mismatch/);
 });

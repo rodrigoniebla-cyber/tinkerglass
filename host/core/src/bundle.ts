@@ -64,7 +64,10 @@ export async function readBundle(zip: Uint8Array, source: Source): Promise<Bundl
   const meta = JSON.parse(strFromU8(metaBytes)) as BundleMeta;
   if (meta.schema !== BUNDLE_SCHEMA || meta.name !== "tinkerglass") throw new Error("unsupported bundle format: use the installer and bundle from the same release");
   if (meta.platform !== undefined && !KNOWN_PLATFORMS.includes(meta.platform)) throw new Error("this bundle is for goggles this tinkerglass does not know");
-  if (typeof meta.sdk !== "string" || valid(meta.sdk) !== meta.sdk) throw new Error("invalid mod SDK version");
+  // the device's index parser takes at most 63 bytes for the SDK token: a longer one would plan an index
+  // it cannot commit, and the failure would only show after the upload
+  if (typeof meta.sdk !== "string" || valid(meta.sdk) !== meta.sdk || meta.sdk.length > 63)
+    throw new Error("invalid mod SDK version");
   for (const m of meta.mods) validateManifest(m.manifest, `bundle mod ${m.manifest?.id}`);
 
   const files = new Map<string, Uint8Array>();

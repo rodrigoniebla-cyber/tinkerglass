@@ -279,7 +279,9 @@ describe("commit", () => {
   });
 
   test("refuses an index built for a newer SDK or another major", () => {
-    for (const other of [`${device.sdk.split(".")[0]}.99.0`, `${Number(device.sdk.split(".")[0]) + 1}.0.0`]) {
+    // a component beyond INT_MAX, a component count that is not three, and a newer or other-major version
+    for (const other of [`${device.sdk.split(".")[0]}.99.0`, `${Number(device.sdk.split(".")[0]) + 1}.0.0`,
+      "1.4294967297.0", `${device.sdk.split(".")[0]}.${device.sdk.split(".")[1]}`]) {
       const r = makeRoot();
       const res = tgd(r, "commit", stage(r, { sdk: other }));
       assert.equal(res.ok, false);

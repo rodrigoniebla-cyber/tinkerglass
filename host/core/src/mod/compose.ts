@@ -1,5 +1,6 @@
 import { sha256Hex, type Bundle, type BundleMod, type FileEntry } from "../bundle.ts";
 import { device } from "../contract.ts";
+import { parse } from "semver";
 import type { GitHubRelease } from "../github-mod.ts";
 import { isCore } from "./manifest.ts";
 import type { ModReleaseIdentity } from "./identity.ts";
@@ -46,11 +47,20 @@ async function addMod(
   mods.push({ manifest: mod.meta.manifest, files: entries });
 }
 
+/** Whether a host of SDK `have` can plan with a bundle built for SDK `want`: the same major and no newer,
+ * as the device's loader and tgd accept. An exact match would refuse the older core-only bundle a newer
+ * host still installs (the tgd it carries commits it), so the rule is compatibility, not equality. */
+function sdkCompatible(want: string, have: string): boolean {
+  const w = parse(want), h = parse(have);
+  if (!w || !h || w.major !== h.major) return false;
+  return w.minor !== h.minor ? w.minor < h.minor : w.patch <= h.patch;
+}
+
 /** Combine a platform bundle with independently verified, pinned releases. */
 export async function composeMods(platform: Bundle, releases: GitHubRelease[]): Promise<Bundle> {
   if (platform.meta.mods.some((m) => !isCore(m.manifest.id)))
     throw new Error("platform bundle contains non-core mods");
-  if (platform.meta.sdk !== device.sdk) throw new Error("unsupported platform SDK");
+  if (!sdkCompatible(platform.meta.sdk, device.sdk)) throw new Error("unsupported platform SDK");
   const mods: BundleMod[] = [...platform.meta.mods];
   const files = new Map(platform.files);
   const ids = new Set(mods.map((m) => m.manifest.id));

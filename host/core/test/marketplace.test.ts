@@ -36,6 +36,17 @@ const bundle = (mods: BundleMod[], version = "0.2.0"): Bundle => ({
   source: "local",
 });
 
+test("an older core-only platform bundle is still composed by a newer host", async () => {
+  // the tgd the bundle carries commits the index, so the host's SDK is not what the platform must match
+  const older = { ...bundle([]), meta: { ...bundle([]).meta, sdk: "1.0.0" } };
+  assert.equal((await composeMods(older, [])).meta.sdk, "1.0.0");
+  // a newer or other-major platform SDK is still refused
+  const newer = { ...bundle([]), meta: { ...bundle([]).meta, sdk: `${device.sdk.split(".")[0]}.99.0` } };
+  await assert.rejects(composeMods(newer, []), /unsupported platform SDK/);
+  const otherMajor = { ...bundle([]), meta: { ...bundle([]).meta, sdk: `${Number(device.sdk.split(".")[0]) + 1}.0.0` } };
+  await assert.rejects(composeMods(otherMajor, []), /unsupported platform SDK/);
+});
+
 test("schema 3 validates platform and mod version constraints", () => {
   assert.throws(() => mod("example", { sdk: "not a range" }), /SemVer range/);
   assert.throws(() => mod("example", { version: "1" }), /version/);
