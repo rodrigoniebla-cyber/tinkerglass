@@ -17,7 +17,10 @@ Two modes, `hotspot` and `join`, shown on the goggles and in the app as **Hotspo
   (the first that fit in 95 bytes, whole servers: a longer list is cut, never the lease)
   (`ndc resolver setnetdns`, removed on down: the goggles have no `resolv.conf`, and bionic asks
   netd), so every program on the goggles reaches the internet; off, no default route is added,
-  netd's DNS is left alone: the goggles keep their own routes and resolver.
+  netd's DNS is left alone: the goggles keep their own routes and resolver. What the default route
+  reaches runs both ways: a joined network whose router forwards between its subnets can reach the
+  goggles' own listening sockets (a Screen Cast stream bound to the joined address included) until
+  the route goes. The setting adds no listener and no forwarding rule of its own.
 - **DJI's Wi-Fi comes first**: `dji_network` owns the radio while the goggles' own Wi-Fi is on.
   While a hostapd or wpa_supplicant not ours runs, `up` refuses with its pid and touches nothing.
   It stops only the processes it started (pidfiles in its run directory) and leaves the driver
