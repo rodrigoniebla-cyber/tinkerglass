@@ -119,6 +119,9 @@ Newest first.
 - [panel.ts](device/sdk/panel.ts): `capture.start()` in the panel client: the app captures the screen
   (a sandboxed panel may not) and the panel reads the frames as a `ReadableStream<VideoFrame>`.
   `stream.ts` of PC Display uses it instead of `getDisplayMedia`.
+- [tg_contract.h](device/sdk/tg_contract.h) carries the platform id (`TG_PLATFORM`), the public mod
+  proxy's URL (`TG_MOD_PROXY`) and the firmware matrix (`TG_FIRMWARE_BUILDS`), so a mod on the
+  goggles can check a release against its `platforms` and `sdk` without a host.
 
 ### SDK 1.5.0
 

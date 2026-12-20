@@ -228,7 +228,10 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
     .sort((a, b) => order(a.manifest.id) - order(b.manifest.id) || a.manifest.id.localeCompare(b.manifest.id))
     .map((m) => preloadPath(m.manifest.id));
 
-  const lines = [`tinkerglass-index ${device.index_format}`, `version ${bundle.meta.version}`, `id ${id}`, `sdk ${device.sdk}`];
+  // The index names the SDK of the bundle, not of the host that planned it: the bundle carries the tgd
+  // that commits it, and that tgd refuses an index built for another SDK. An older bundle stays installable
+  // from a newer host (the CLI takes an explicit bundle path), which writing the host's SDK would break.
+  const lines = [`tinkerglass-index ${device.index_format}`, `version ${bundle.meta.version}`, `id ${id}`, `sdk ${bundle.meta.sdk}`];
   for (const f of files) {
     const e = f.entry;
     lines.push(`file ${e.path} ${e.mode} ${e.label} ${e.sha256} ${e.size}`);

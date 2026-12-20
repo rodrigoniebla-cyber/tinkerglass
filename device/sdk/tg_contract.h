@@ -9,6 +9,11 @@
 #define TG_SDK_PATCH 0
 #define TG_SDK_VERSION "1.6.0"
 #define TG_INDEX_FORMAT 1
+#define TG_PLATFORM "zv902"
+
+#define TG_MOD_PROXY "https://api.tinkerglass.org"
+#define TG_FIRMWARE_BUILDS_COUNT 2
+#define TG_FIRMWARE_BUILDS { "10.00.67.17", "1.0.1600" }
 
 #define TG_PATH_VENDOR_MOUNT "/vendor"
 #define TG_PATH_VENDOR_ROOT "/vendor/tinkerglass"

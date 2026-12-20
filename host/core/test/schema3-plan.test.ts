@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Bundle, BundleMod } from "../src/bundle.ts";
 import { authorNames, isAlpha, isExperimental, modMaturity, supportsFirmware, validateManifest } from "../src/mod/manifest.ts";
-import { defaultSelection, resolveSelection } from "../src/plan.ts";
+import { defaultSelection, makePlan, resolveSelection } from "../src/plan.ts";
 import { firmwareInfo } from "../src/contract.ts";
 import { install } from "../src/install.ts";
 
@@ -25,6 +25,14 @@ test("schema 3 requires an SDK SemVer range", () => {
     assert.throws(() => mod("broken", { sdk }), /sdk/);
   assert.throws(() => mod("broken", { tinkerglass: ">=0.3.0" }), /tinkerglass/);
   assert.equal(mod("valid", { sdk: ">=1.0.0 <2.0.0" }).manifest.schema, 3);
+});
+
+test("the index names the bundle's SDK, not the planning host's", async () => {
+  // An older bundle stays installable from a newer host: the tgd it carries commits it and refuses an
+  // index built for another SDK, so the host's own SDK in the index would block the install.
+  const b = bundle([mod("example")], "0.3.0", "1.2.0");
+  const plan = await makePlan(b, { mods: ["example"], bootStart: false }, null);
+  assert.match(plan.index, /^sdk 1\.2\.0$/m);
 });
 
 test("schema 3 requires platforms mapping platform IDs to SemVer ranges", () => {

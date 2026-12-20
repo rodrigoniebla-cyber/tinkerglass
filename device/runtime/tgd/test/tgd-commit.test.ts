@@ -278,13 +278,25 @@ describe("commit", () => {
     assert.equal(res.ok, true, String(res.error));
   });
 
-  test("refuses an index built for a different SDK version", () => {
+  test("refuses an index built for a newer SDK or another major", () => {
+    for (const other of [`${device.sdk.split(".")[0]}.99.0`, `${Number(device.sdk.split(".")[0]) + 1}.0.0`]) {
+      const r = makeRoot();
+      const res = tgd(r, "commit", stage(r, { sdk: other }));
+      assert.equal(res.ok, false);
+      assert.ok(String(res.error).includes(`index SDK ${other}, runtime SDK ${device.sdk}`), String(res.error));
+      assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass")));
+    }
+  });
+
+  test("a rollback still reaches a retained version of an older SDK", () => {
+    // an SDK bump keeps its previous version, which names the SDK it was built with
     const r = makeRoot();
-    const other = `${device.sdk.split(".")[0]}.99.0`;
-    const res = tgd(r, "commit", stage(r, { sdk: other }));
-    assert.equal(res.ok, false);
-    assert.ok(String(res.error).includes(`index SDK ${other}, runtime SDK ${device.sdk}`), String(res.error));
-    assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass")));
+    const a = tgd(r, "commit", stage(r, { version: "0.1.0", sdk: "1.0.0" }));
+    assert.equal(a.ok, true, String(a.error));
+    tgd(r, "finalize", String(a.install_id));
+    const b = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    assert.equal(b.ok, true, String(b.error));
+    assert.equal(tgd(r, "rollback").current, a.dir);
   });
 
   test("refuses a staged file with the wrong hash and changes nothing", () => {
