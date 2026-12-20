@@ -525,19 +525,22 @@ test("internet: a renewal's router and DNS are read from the lease and applied; 
   // two polls in one process, as the holder runs them: the first sets the list (and with it the ownership),
   // the second withdraws it. A failed clearnetdns is a failure to retry, not a silent give-up.
   writeFileSync(join(e.root, "dry/ndc.exit"), "0\n");
-  assert.deepEqual(drive(e, "applythen", "wlan0", "192.168.1.1", "192.168.1.1 8.8.8.8", "", ""), ["first=0", "rc=0"]);
+  assert.deepEqual(drive(e, "applythen", "wlan0", "192.168.1.1", "192.168.1.1 8.8.8.8", "", ""),
+    ["first=0 owned=1", "rc=0 owned=0"]);
   assert.ok(commands(e).includes(`/system/bin/ip route add default via 192.168.1.1 dev wlan0 metric ${contract.wifi.internet_metric}`));
   assert.ok(commands(e).includes("/system/bin/ndc resolver setnetdns 0  192.168.1.1 8.8.8.8"));
   assert.ok(commands(e).includes("/system/bin/ip route del default dev wlan0"));
   assert.ok(commands(e).includes("/system/bin/ndc resolver clearnetdns 0"));
-  // a withdrawal whose clearnetdns fails is a failure the caller retries: setnetdns succeeds, then ndc fails
+  // a withdrawal whose clearnetdns fails is a failure the caller retries: setnetdns succeeds, then ndc fails,
+  // and ownership stays (owned=1) for the retry
   const f = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
   mkdirSync(join(f.root, "dry/ndc.then"));
   writeFileSync(join(f.root, "dry/ndc.then/ndc.exit"), "1\n");
-  assert.deepEqual(drive(f, "applythen", "wlan0", "192.168.1.1", "192.168.1.1 8.8.8.8", "", ""), ["first=0", "rc=-1"]);
+  assert.deepEqual(drive(f, "applythen", "wlan0", "192.168.1.1", "192.168.1.1 8.8.8.8", "", ""),
+    ["first=0 owned=1", "rc=-1 owned=1"]);
   assert.ok(commands(f).includes("/system/bin/ndc resolver clearnetdns 0"));
   writeFileSync(join(f.root, "dry/ndc.exit"), "0\n");
-  assert.deepEqual(drive(f, "apply", "wlan0", "", ""), ["rc=0"]);
+  assert.deepEqual(drive(f, "apply", "wlan0", "", ""), ["rc=0 owned=0"]);
   // no lease record at all: nothing to want, nothing applied
   const none = fakeRoot();
   assert.deepEqual(drive(none, "want", "wlan0"), ["rc=0 router= dns="]);
@@ -545,13 +548,13 @@ test("internet: a renewal's router and DNS are read from the lease and applied; 
 
 test("internet: a join that never had DNS does not clear another connection's resolver", () => {
   const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
-  // no lease DNS: nothing was ever set, so withdrawing is a no-op and netd is not asked
-  assert.deepEqual(drive(e, "apply", "wlan0", "192.168.1.1", ""), ["rc=0"]);
+  // no lease DNS: nothing was ever set, so withdrawing is a no-op, netd is not asked, and no ownership is claimed
+  assert.deepEqual(drive(e, "apply", "wlan0", "192.168.1.1", ""), ["rc=0 owned=0"]);
   assert.ok(!commands(e).some((l) => l.includes("clearnetdns")), commands(e).join("\n"));
   assert.ok(!commands(e).some((l) => l.includes("setnetdns")), commands(e).join("\n"));
   // a renewal that only changes the router leaves the resolver alone too
   writeFileSync(join(e.run, "dhcp.lease"), `ifname=wlan0 ip=192.168.1.50 secs=3600 got=${monoMs()} fixture=1 router=192.168.1.9\n`);
-  assert.deepEqual(drive(e, "apply", "wlan0", "192.168.1.9", ""), ["rc=0"]);
+  assert.deepEqual(drive(e, "apply", "wlan0", "192.168.1.9", ""), ["rc=0 owned=0"]);
   assert.ok(!commands(e).some((l) => l.includes("clearnetdns")), commands(e).join("\n"));
   assert.ok(commands(e).includes(`/system/bin/ip route add default via 192.168.1.9 dev wlan0 metric ${contract.wifi.internet_metric}`));
 });
@@ -666,6 +669,19 @@ test("a stop kills a stoppable command only; captures leave no file behind", () 
   assert.deepEqual(runner(e, "10000", "0", "1", "0", "/bin/sh", "-c", "echo noise; sleep 0.2; exit 0").lines, ["rc=0"]);
   assert.deepEqual(runner(e, "10000", "0", "0", "1", "/bin/sh", "-c", "echo kept").lines, ["rc=0", "out=kept"]);
   assert.deepEqual(readdirSync(e.run), []);
+});
+
+test("a command the runner started dies with it, so nothing it does lands after the holder was killed", async () => {
+  const e = fakeRoot();
+  const pidfile = join(e.root, "cmd.pid"), done = join(e.root, "cmd.done");
+  const c = spawn(BIN, ["run", "30000", "0", "0", "0", "/bin/sh", "-c",
+    `echo $$ > "$1"; sleep 2; echo late > "$2"`, "sh", pidfile, done], { env: { ...envOf(e), TG_WIFI_DRY_RUN: "" } });
+  await until("the command started", () => existsSync(pidfile) && readFileSync(pidfile, "utf8").trim() !== "");
+  const cmd = Number(readFileSync(pidfile, "utf8"));
+  c.kill("SIGKILL");      // the forced stop: the holder is killed outright, its cleanup never runs
+  await until("the killed runner's command is gone", () => !running(cmd));
+  await new Promise((ok) => setTimeout(ok, 2500));
+  assert.ok(!existsSync(done), "the command outlived the runner and finished its work");
 });
 
 test("two programs capturing at once (the holder and `network signal`) each read their own command's output", async () => {

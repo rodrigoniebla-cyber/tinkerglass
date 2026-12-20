@@ -42,6 +42,8 @@ typedef struct {
     char country[3];
     char router[INET_ADDRSTRLEN];   /* a joined link with internet: the default route's gateway, "" without */
     char dns[96];                   /* a joined link with internet: the DHCP DNS servers, space-separated */
+    int dns_owned;                  /* this link put dns in netd's resolver (not only intends to): teardown clears
+                                     * it only then, so another source's servers are left alone */
 } state_t;
 
 static volatile sig_atomic_t g_stop;
@@ -141,6 +143,7 @@ static int state_read(state_t *s) {
         else if (!strcmp(l, "country")) snprintf(s->country, sizeof s->country, "%s", eq);
         else if (!strcmp(l, "router")) snprintf(s->router, sizeof s->router, "%s", eq);
         else if (!strcmp(l, "dns")) snprintf(s->dns, sizeof s->dns, "%s", eq);
+        else if (!strcmp(l, "dns_owned")) s->dns_owned = atoi(eq) != 0;
     }
     return s->kind;
 }
@@ -170,6 +173,11 @@ static int state_text(char *b, size_t n, const state_t *s) {
     }
     if (s->dns[0]) {
         int e = snprintf(b + k, n - (size_t)k, "dns=%s\n", s->dns);
+        if (e < 0 || (size_t)e >= n - (size_t)k) return -1;
+        k += e;
+    }
+    if (s->dns_owned) {
+        int e = snprintf(b + k, n - (size_t)k, "dns_owned=1\n");
         if (e < 0 || (size_t)e >= n - (size_t)k) return -1;
         k += e;
     }
@@ -357,9 +365,9 @@ static int publish_address(state_t *me) {
     return changed;
 }
 
-/* Write the link's router and DNS into the state. 1 when stored (or nothing to store), 0 when the lock was
- * busy or the write failed: the next poll tries again. The record goes in before netd or the route table is
- * touched, so a holder that dies in between leaves one its teardown can undo. */
+/* Write the link's router, DNS and DNS ownership into the state. 1 when stored (or nothing to store), 0 when
+ * the lock was busy or the write failed: the next poll tries again. The record goes in before netd or the
+ * route table is touched, so a holder that dies in between leaves one its teardown can undo. */
 static int publish_internet(state_t *me) {
     int l = lock_take(0, 0);
     if (l < 0) return 0;
@@ -368,6 +376,7 @@ static int publish_internet(state_t *me) {
     if (state_names(me, &cur) && cur.kind == ST_UP) {
         snprintf(cur.router, sizeof cur.router, "%s", me->router);
         snprintf(cur.dns, sizeof cur.dns, "%s", me->dns);
+        cur.dns_owned = me->dns_owned;
         done = state_store(&cur, 0) == 0;
     }
     close(l);
@@ -414,32 +423,34 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
         }
         publish_address(&me);
         if (cfg->mode == NET_JOIN && cfg->internet && me.ifname[0]) {
-            /* A renewal can hand out another router or DNS, or none. The state records what the lease wants
-             * before netd or the route table is touched, so a holder that dies between them leaves a record
-             * its teardown can undo (down adopts the link when the state names a dns=). Only once that record
-             * is stored is the link made to match it; a failed command keeps the record and is retried. A DNS
-             * list being withdrawn is cleared in netd first: the record that says this link owns DNS must not
-             * go before the servers are gone, or a holder dying in between would leave them with no record. */
+            /* A renewal can hand out another router or DNS, or none. What the lease wants goes into the state
+             * first, then the link is made to match it, and only then does the state say the resolver is this
+             * link's (dns_owned). A holder that dies before the command leaves an intent its teardown does
+             * not act on, and a failed command keeps the record and is retried. */
             char want_router[INET_ADDRSTRLEN], want_dns[96];
             if (join_internet_want(me.ifname, want_router, sizeof want_router, want_dns, sizeof want_dns) &&
                 (strcmp(want_router, me.router) || strcmp(want_dns, me.dns))) {
-                /* a list being withdrawn is cleared first, and only if this link set it: a join that never
-                 * had DNS must not clear another connection's resolver */
-                int clear_ok = (want_dns[0] || !me.dns[0] || !iface_dns_owned()) || iface_dns_off() == 0;
-                if (clear_ok) {
-                    snprintf(me.router, sizeof me.router, "%s", want_router);
-                    snprintf(me.dns, sizeof me.dns, "%s", want_dns);
-                    publish_pending = 1;
-                }
+                snprintf(me.router, sizeof me.router, "%s", want_router);
+                snprintf(me.dns, sizeof me.dns, "%s", want_dns);
+                publish_pending = 1;
             }
             if (publish_pending && publish_internet(&me)) {
                 publish_pending = 0;
                 apply_pending = 1;      /* the state now says what the link must match */
             }
             if (!publish_pending && apply_pending) {
-                if (join_internet_apply(me.ifname, me.router, me.dns) == 0) apply_pending = 0;
-                else say("the link does not match its record yet (%s, %s): retrying", me.router, me.dns);
+                int owned = 0;
+                if (join_internet_apply(me.ifname, me.router, me.dns, &owned) == 0) {
+                    apply_pending = 0;
+                    if (owned != me.dns_owned) {
+                        me.dns_owned = owned;
+                        publish_pending = 1;
+                    }
+                } else say("the link does not match its record yet (%s, %s): retrying", me.router, me.dns);
             }
+            /* stored in this poll too when it can be: a holder dying between the apply and the next poll
+             * must still leave the ownership recorded for its teardown */
+            if (publish_pending && publish_internet(&me)) publish_pending = 0;
             /* A lease the script recorded may have flushed the address, and the kernel drops the interface's
              * routes with it: the default route goes back. The record's id is the trigger, not the address,
              * since a renewal can change the prefix only (the address string is then the same). A failed
@@ -642,6 +653,7 @@ static int cmd_up(const char *want, int restarting, int was) {
         if (cfg.mode == NET_JOIN && cfg.internet) {
             snprintf(mine.router, sizeof mine.router, "%s", addr.router);
             snprintf(mine.dns, sizeof mine.dns, "%s", addr.dns);
+            mine.dns_owned = addr.dns_owned;
         }
         mine.kind = ST_UP;
         mine.starter_pid = starter.pid;
@@ -798,8 +810,9 @@ static int cmd_down(const state_t *want) {
     if (k != ST_NONE && !(state_read(&after) != ST_NONE && same_holder(&after, &s))) s.ifname[0] = 0;
     if (s.kind != ST_NONE && s.ifname[0]) {
         const net_link_t *l = link_named(s.link);
-        /* a dns= record means the holder had set netd's resolver: this teardown clears it as its own */
-        if (l) l->adopt(s.ifname, s.dns[0] != 0);
+        /* dns_owned records that the holder set netd's resolver, not that it meant to: an intent it died
+         * before applying leaves another source's servers alone */
+        if (l) l->adopt(s.ifname, s.dns_owned);
     }
     links_down();
     state_remove();

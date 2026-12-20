@@ -8,6 +8,9 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -274,6 +277,14 @@ void sys_share_group(void) { g_shared_group = 1; }
 
 static void exec_child(const char *const argv[], int outfd) {
     if (!g_shared_group) setpgid(0, 0);
+    /* A command that outlives the runner must not: the holder is killed outright on a forced stop, and an
+     * `ndc resolver` it left pending would then change the resolver after the teardown, or after a successor
+     * set its own. The parent's death kills it, so what it was told to do cannot land late. */
+#ifdef __linux__
+    pid_t parent = getppid();
+    prctl(PR_SET_PDEATHSIG, SIGKILL);
+    if (getppid() != parent) _exit(127);     /* the runner died before the prctl: nothing to run for */
+#endif
     int nul = open("/dev/null", O_RDONLY);
     if (nul >= 0) dup2(nul, 0);
     dup2(outfd, 1);

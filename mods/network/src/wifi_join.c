@@ -314,6 +314,7 @@ int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n) {
         }
         if (a->router[0] && iface_internet(ifname, a->router) < 0) a->router[0] = 0;
         if (a->dns[0] && iface_dns(a->dns) < 0) a->dns[0] = 0;
+        a->dns_owned = iface_dns_owned();
     }
     return 0;
 }
@@ -335,8 +336,9 @@ int join_internet_want(const char *ifname, char *router, size_t rn, char *dns, s
  * servers in netd's resolver. An empty list clears them only when this link set them (iface_dns_owned):
  * a join whose lease had no DNS never touched netd's resolver, and clearing it would take DNS from
  * programs that got theirs from another connection. 0 when all applied, -1 when a command failed: the
- * caller retries, since the record still says what should be there. */
-int join_internet_apply(const char *ifname, const char *router, const char *dns) {
+ * caller retries, since the record still says what should be there. `owned`, when given, says whether
+ * netd's resolver now holds this link's servers: that is what teardown may clear, not the intent. */
+int join_internet_apply(const char *ifname, const char *router, const char *dns, int *owned) {
     int ok = 1;
     if (router && *router) {
         if (iface_internet(ifname, router) < 0) ok = 0;
@@ -344,6 +346,7 @@ int join_internet_apply(const char *ifname, const char *router, const char *dns)
     if (dns && *dns) {
         if (iface_dns(dns) < 0) ok = 0;
     } else if (iface_dns_owned() && iface_dns_off() < 0) ok = 0;
+    if (owned) *owned = iface_dns_owned();
     return ok ? 0 : -1;
 }
 

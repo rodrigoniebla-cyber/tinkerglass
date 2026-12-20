@@ -194,6 +194,7 @@ band=5low                the band setting the link came up with
 country=                 hostapd country on a 5 GHz hotspot, empty otherwise
 router=192.168.68.1      only with internet on a joined link: the default route's gateway; absent without one
 dns=192.168.68.1 1.1.1.1 only with internet: the DHCP DNS servers, space-separated; absent without any
+dns_owned=1              only once those servers are in netd's resolver: teardown clears it only then
 starter_pid=1233         the process that reserved this attempt, retained when the holder takes over
 starter_start=8812300    its /proc start time, paired with starter_pid
 ```

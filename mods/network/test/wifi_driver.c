@@ -78,13 +78,17 @@ int main(int argc, char **argv) {
         printf("rc=%d router=%s dns=%s\n", ok, router, dns);
     } else if (!strcmp(cmd, "apply") && argc == 5) {
         /* apply <ifname> <router> <dns>: what the holder's poll does once the state is stored; "" for none */
-        printf("rc=%d\n", join_internet_apply(argv[2], argv[3], argv[4]));
+        int owned = 0;
+        int rc = join_internet_apply(argv[2], argv[3], argv[4], &owned);
+        printf("rc=%d owned=%d\n", rc, owned);
     } else if (!strcmp(cmd, "applythen") && argc == 7) {
         /* applythen <ifname> <router> <dns> <router2> <dns2>: two polls in one process, as the holder runs
          * them: DNS ownership is the process's, so a withdrawal only follows a list this run set */
-        int first = join_internet_apply(argv[2], argv[3], argv[4]);
-        printf("first=%d\n", first);
-        printf("rc=%d\n", join_internet_apply(argv[2], argv[5], argv[6]));
+        int owned = 0;
+        int first = join_internet_apply(argv[2], argv[3], argv[4], &owned);
+        printf("first=%d owned=%d\n", first, owned);
+        int rc = join_internet_apply(argv[2], argv[5], argv[6], &owned);
+        printf("rc=%d owned=%d\n", rc, owned);
     } else if (!strcmp(cmd, "now")) {
         printf("%lld\n", sys_ms());     /* the clock leases are recorded on */
     } else if (!strcmp(cmd, "assoc") && argc == 3) {
