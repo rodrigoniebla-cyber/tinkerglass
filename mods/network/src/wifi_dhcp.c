@@ -54,9 +54,27 @@ static int lease_record(const char *ifname, const char *ip, int internet) {
             k += e;
         }
         if (dns && *dns) {
-            int e = snprintf(b + k, sizeof b - (size_t)k, " dns=%s", dns);
-            if (e < 0 || (size_t)e >= sizeof b - (size_t)k) return -1;
-            k += e;
+            /* The list is optional: a long one must not cost the address. Whole servers are added while they
+             * fit, so what is recorded stays a valid list and the lease itself is always published. */
+            char list[96] = "";
+            size_t at = 0;
+            for (const char *s = dns; *s;) {
+                while (*s == ' ') s++;
+                const char *end = strchr(s, ' ');
+                size_t len = end ? (size_t)(end - s) : strlen(s);
+                if (!len) break;
+                if (at + (at ? 1 : 0) + len >= sizeof list) break;
+                if (at) list[at++] = ' ';
+                memcpy(list + at, s, len);
+                at += len;
+                list[at] = 0;
+                s += len;
+            }
+            if (list[0]) {
+                int e = snprintf(b + k, sizeof b - (size_t)k, " dns=%s", list);
+                if (e < 0 || (size_t)e >= sizeof b - (size_t)k) return -1;
+                k += e;
+            }
         }
     }
     int e = snprintf(b + k, sizeof b - (size_t)k, "\n");

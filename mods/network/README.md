@@ -14,6 +14,7 @@ Two modes, `hotspot` and `join`, shown on the goggles and in the app as **Hotspo
   (empty: open) and take an address by DHCP (busybox udhcpc). With **Internet over the join** on
   (`internet`, off by default) the DHCP router becomes the default route (metric 600, so a route
   on another interface with a lower metric still wins) and the lease's DNS servers are given to netd's resolver
+  (the first that fit in 95 bytes, whole servers: a longer list is cut, never the lease)
   (`ndc resolver setnetdns`, removed on down: the goggles have no `resolv.conf`, and bionic asks
   netd), so every program on the goggles reaches the internet; off, no default route is added,
   netd's DNS is left alone: the goggles keep their own routes and resolver.

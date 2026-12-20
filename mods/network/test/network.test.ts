@@ -546,6 +546,18 @@ test("internet: a renewal's router and DNS are read from the lease and applied; 
   assert.deepEqual(drive(none, "want", "wlan0"), ["rc=0 router= dns="]);
 });
 
+test("internet: a long DHCP DNS list is cut to whole servers and the lease is still recorded", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  const many = Array.from({ length: 40 }, (_, i) => `10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`).join(" ");
+  assert.deepEqual(driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600", router: "192.168.1.1", dns: many }, "dhcp", "bound"), ["rc=0"]);
+  const lease = file(e, "dhcp.lease").trim();
+  // the address and its end are always recorded; the list is whole servers that fit
+  assert.match(lease, /^ifname=wlan0 ip=192\.168\.1\.50 secs=3600 got=\d+ fixture=1 router=192\.168\.1\.1 dns=10\.0\.0\.1( 10\.0\.0\.\d+)*$/);
+  const list = lease.split(" dns=")[1].split(" ");
+  assert.ok(list.length > 1 && list.length < 40, `recorded ${list.length} servers`);
+  assert.ok(list.every((s) => /^\d+\.\d+\.\d+\.\d+$/.test(s)), "whole servers only");
+});
+
 test("internet: a join that never had DNS does not clear another connection's resolver", () => {
   const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
   // no lease DNS: nothing was ever set, so withdrawing is a no-op, netd is not asked, and no ownership is claimed
