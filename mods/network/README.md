@@ -207,7 +207,9 @@ A reader checks `state=up`, that `pid` is alive (not a zombie) with comm `networ
 `start`, and uses `address`. The holder republishes address changes; `network status` and an
 already-up `network up` read the interface's current address. A file whose process is gone or whose
 pid was reused is stale: the next `up` replaces it, and `down` resets the interface it names
-(unless DJI's Wi-Fi runs). `up` and `down` take an exclusive lock on `network.state.lock` while they decide what the
+(unless DJI's Wi-Fi runs). One stale file is kept: when a teardown cannot clear netd's resolver, the
+record with `dns_owned=1` stays, and the next `down` reads it without a live holder and finishes the
+clear before removing it. `up` and `down` take an exclusive lock on `network.state.lock` while they decide what the
 file means, the holder publishes itself and marks its teardown under it, and the file is published
 complete.
 
