@@ -163,7 +163,8 @@ int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_keep(void);
 int join_internet_want(const char *ifname, char *router, size_t rn, char *dns, size_t dn);
-int join_internet_apply(const char *ifname, const char *router, const char *dns, int *owned);
+int join_internet_dns(const char *dns, int *owned);
+int join_internet_route(const char *ifname, const char *router);
 int join_internet_readd(const char *ifname);
 /* the lease record's id: it changes whenever the script records one, the only time the address and with it
  * the interface's routes may have been flushed. -1 without a record. */

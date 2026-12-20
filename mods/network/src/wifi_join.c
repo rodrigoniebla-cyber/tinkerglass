@@ -332,22 +332,25 @@ int join_internet_want(const char *ifname, char *router, size_t rn, char *dns, s
     return 1;
 }
 
-/* Make the link match the record: the router as the default route (an empty one drops it) and the DNS
- * servers in netd's resolver. An empty list clears them only when this link set them (iface_dns_owned):
- * a join whose lease had no DNS never touched netd's resolver, and clearing it would take DNS from
- * programs that got theirs from another connection. 0 when all applied, -1 when a command failed: the
- * caller retries, since the record still says what should be there. `owned`, when given, says whether
- * netd's resolver now holds this link's servers: that is what teardown may clear, not the intent. */
-int join_internet_apply(const char *ifname, const char *router, const char *dns, int *owned) {
-    int ok = 1;
-    if (router && *router) {
-        if (iface_internet(ifname, router) < 0) ok = 0;
-    } else if (iface_internet_off(ifname) < 0) ok = 0;
+/* The DNS half of join_internet_apply, on its own so the holder can record the ownership the moment netd
+ * has the servers: between that command and the state write it can die, and then nothing would say the
+ * resolver is this link's. An empty list clears them only when this link set them (iface_dns_owned): a join
+ * whose lease had no DNS never touched netd's resolver, and clearing it would take another connection's
+ * servers. 0 when applied, -1 when the command failed (the caller retries). `owned` says whether netd's
+ * resolver now holds this link's servers: that is what teardown may clear, not the intent. */
+int join_internet_dns(const char *dns, int *owned) {
+    int rc = 0;
     if (dns && *dns) {
-        if (iface_dns(dns) < 0) ok = 0;
-    } else if (iface_dns_owned() && iface_dns_off() < 0) ok = 0;
+        if (iface_dns(dns) < 0) rc = -1;
+    } else if (iface_dns_owned() && iface_dns_off() < 0) rc = -1;
     if (owned) *owned = iface_dns_owned();
-    return ok ? 0 : -1;
+    return rc;
+}
+
+/* The route half: the router as the default route, an empty one dropped. 0 when applied, -1 to retry. */
+int join_internet_route(const char *ifname, const char *router) {
+    if (router && *router) return iface_internet(ifname, router) < 0 ? -1 : 0;
+    return iface_internet_off(ifname) < 0 ? -1 : 0;
 }
 
 /* A renewal that replaced the address drops the interface's routes with it (the kernel removes them when

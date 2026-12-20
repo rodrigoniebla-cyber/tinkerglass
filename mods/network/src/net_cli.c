@@ -440,13 +440,16 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
             }
             if (!publish_pending && apply_pending) {
                 int owned = 0;
-                if (join_internet_apply(me.ifname, me.router, me.dns, &owned) == 0) {
-                    apply_pending = 0;
-                    if (owned != me.dns_owned) {
-                        me.dns_owned = owned;
-                        publish_pending = 1;
-                    }
-                } else say("the link does not match its record yet (%s, %s): retrying", me.router, me.dns);
+                int dns_rc = join_internet_dns(me.dns, &owned);
+                /* The resolver is recorded the moment netd has the servers: the holder can die between that
+                 * command and the route, and only this record lets a teardown clear them. */
+                if (owned != me.dns_owned) {
+                    me.dns_owned = owned;
+                    publish_pending = 1;
+                }
+                int route_rc = join_internet_route(me.ifname, me.router);
+                if (dns_rc == 0 && route_rc == 0) apply_pending = 0;
+                else say("the link does not match its record yet (%s, %s): retrying", me.router, me.dns);
             }
             /* stored in this poll too when it can be: a holder dying between the apply and the next poll
              * must still leave the ownership recorded for its teardown */

@@ -549,6 +549,29 @@ test("internet: a renewal's router and DNS are read from the lease and applied; 
   assert.deepEqual(drive(none, "want", "wlan0"), ["rc=0 router= dns="]);
 });
 
+test("internet: DNS set while the route command failed still counts as owned", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  // the route add fails, setnetdns succeeds: the resolver holds our servers, so ownership is claimed
+  mkdirSync(join(e.root, "dry/ip.then"));
+  writeFileSync(join(e.root, "dry/ip.then/ip.exit"), "2\n");
+  assert.deepEqual(drive(e, "apply", "wlan0", "192.168.1.1", "192.168.1.1 8.8.8.8"), ["rc=-1 owned=1"]);
+  assert.ok(commands(e).includes("/system/bin/ndc resolver setnetdns 0  192.168.1.1 8.8.8.8"));
+});
+
+test("internet: a teardown clears the resolver even when DJI's Wi-Fi holds the interface", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n", procs: { 556: { comm: "hostapd", start: 777, conf: true } } });
+  writeFileSync(stateFile(e), [
+    "state=up", "link=wifi", "mode=join", "pid=999999", "start=1", "interface=wlan0",
+    "address=192.168.1.50", "ssid=Home", "since=1", "band=both", "country=",
+    "router=192.168.1.1", "dns=192.168.1.1", "dns_owned=1",
+  ].join("\n") + "\n");
+  const down = cli(e, "down");
+  assert.equal(down.code, 0, down.err);
+  // the interface is left to DJI, but the resolver this link set is cleared
+  assert.ok(commands(e).includes("/system/bin/ndc resolver clearnetdns 0"), commands(e).join("\n"));
+  assert.ok(!commands(e).some((l) => l.includes("link set wlan0 down")), "DJI's Wi-Fi keeps the interface");
+});
+
 test("internet: down keeps the record when netd refuses to clear, and a later down finishes it", () => {
   // a state file whose holder is gone (as after a session stop) but which records that netd's resolver is
   // this link's: `down` must clear it, and must not delete the record when netd refuses

@@ -56,10 +56,13 @@ int wifi_down(void) {
     int ours = daemons_stop(TG_WIFI_DOWN_MS);
     int mine = g_used || ours;
     int reset = 0;
-    /* DNS is cleared only when this link set it (iface_reset); an adopted link inherits that from the
-     * state file's dns_owned record, through wifi_adopt */
-    if (mine && !proc_find("hostapd") && !proc_find("wpa_supplicant") && (g_if[0] || iface_find(g_if, sizeof g_if) == 0))
+    /* The radio guard is about the interface: DJI's Wi-Fi may hold it, so it is left alone. netd's resolver
+     * is not the interface's, and the servers this link put there are still ours to clear when it goes. */
+    int foreign = proc_find("hostapd") || proc_find("wpa_supplicant");
+    if (mine && !foreign && (g_if[0] || iface_find(g_if, sizeof g_if) == 0))
         reset = iface_reset(g_if);
+    else if (iface_dns_owned() && iface_dns_off() < 0)
+        reset = -1;
     static const char *const files[] = { "hostapd.conf", "wpa_supplicant.conf", "dnsmasq.conf", "dnsmasq.leases", DHCP_LEASE_FILE };
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
         char p[NET_PATH_MAX];
