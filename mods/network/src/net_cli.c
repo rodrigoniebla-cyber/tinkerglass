@@ -423,7 +423,9 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
             char want_router[INET_ADDRSTRLEN], want_dns[96];
             if (join_internet_want(me.ifname, want_router, sizeof want_router, want_dns, sizeof want_dns) &&
                 (strcmp(want_router, me.router) || strcmp(want_dns, me.dns))) {
-                int clear_ok = (want_dns[0] || !me.dns[0]) || iface_dns_off() == 0;
+                /* a list being withdrawn is cleared first, and only if this link set it: a join that never
+                 * had DNS must not clear another connection's resolver */
+                int clear_ok = (want_dns[0] || !me.dns[0] || !iface_dns_owned()) || iface_dns_off() == 0;
                 if (clear_ok) {
                     snprintf(me.router, sizeof me.router, "%s", want_router);
                     snprintf(me.dns, sizeof me.dns, "%s", want_dns);

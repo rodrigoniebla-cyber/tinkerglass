@@ -332,8 +332,10 @@ int join_internet_want(const char *ifname, char *router, size_t rn, char *dns, s
 }
 
 /* Make the link match the record: the router as the default route (an empty one drops it) and the DNS
- * servers in netd's resolver (an empty list clears them). 0 when all applied, -1 when a command failed:
- * the caller retries, since the record still says what should be there. */
+ * servers in netd's resolver. An empty list clears them only when this link set them (iface_dns_owned):
+ * a join whose lease had no DNS never touched netd's resolver, and clearing it would take DNS from
+ * programs that got theirs from another connection. 0 when all applied, -1 when a command failed: the
+ * caller retries, since the record still says what should be there. */
 int join_internet_apply(const char *ifname, const char *router, const char *dns) {
     int ok = 1;
     if (router && *router) {
@@ -341,7 +343,7 @@ int join_internet_apply(const char *ifname, const char *router, const char *dns)
     } else if (iface_internet_off(ifname) < 0) ok = 0;
     if (dns && *dns) {
         if (iface_dns(dns) < 0) ok = 0;
-    } else if (iface_dns_off() < 0) ok = 0;
+    } else if (iface_dns_owned() && iface_dns_off() < 0) ok = 0;
     return ok ? 0 : -1;
 }
 

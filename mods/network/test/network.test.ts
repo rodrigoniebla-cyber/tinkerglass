@@ -522,20 +522,38 @@ test("internet: a renewal's router and DNS are read from the lease and applied; 
   const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
   writeFileSync(join(e.run, "dhcp.lease"), `ifname=wlan0 ip=192.168.1.50 secs=3600 got=${monoMs()} fixture=1 router=192.168.1.1 dns=192.168.1.1 8.8.8.8\n`);
   assert.deepEqual(drive(e, "want", "wlan0"), ["rc=1 router=192.168.1.1 dns=192.168.1.1 8.8.8.8"]);
-  assert.deepEqual(drive(e, "apply", "wlan0", "192.168.1.1", "192.168.1.1 8.8.8.8"), ["rc=0"]);
+  // two polls in one process, as the holder runs them: the first sets the list (and with it the ownership),
+  // the second withdraws it. A failed clearnetdns is a failure to retry, not a silent give-up.
+  writeFileSync(join(e.root, "dry/ndc.exit"), "0\n");
+  assert.deepEqual(drive(e, "applythen", "wlan0", "192.168.1.1", "192.168.1.1 8.8.8.8", "", ""), ["first=0", "rc=0"]);
   assert.ok(commands(e).includes(`/system/bin/ip route add default via 192.168.1.1 dev wlan0 metric ${contract.wifi.internet_metric}`));
   assert.ok(commands(e).includes("/system/bin/ndc resolver setnetdns 0  192.168.1.1 8.8.8.8"));
-  // a lease with neither: applying it withdraws both, and a failed clearnetdns is a failure to retry
-  writeFileSync(join(e.root, "dry/ndc.exit"), "1\n");
-  assert.deepEqual(drive(e, "apply", "wlan0", "", ""), ["rc=-1"]);
   assert.ok(commands(e).includes("/system/bin/ip route del default dev wlan0"));
   assert.ok(commands(e).includes("/system/bin/ndc resolver clearnetdns 0"));
-  // the removal succeeds on the next try
-  writeFileSync(join(e.root, "dry/ndc.exit"), "0\n");
-  assert.deepEqual(drive(e, "apply", "wlan0", "", ""), ["rc=0"]);
+  // a withdrawal whose clearnetdns fails is a failure the caller retries: setnetdns succeeds, then ndc fails
+  const f = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  mkdirSync(join(f.root, "dry/ndc.then"));
+  writeFileSync(join(f.root, "dry/ndc.then/ndc.exit"), "1\n");
+  assert.deepEqual(drive(f, "applythen", "wlan0", "192.168.1.1", "192.168.1.1 8.8.8.8", "", ""), ["first=0", "rc=-1"]);
+  assert.ok(commands(f).includes("/system/bin/ndc resolver clearnetdns 0"));
+  writeFileSync(join(f.root, "dry/ndc.exit"), "0\n");
+  assert.deepEqual(drive(f, "apply", "wlan0", "", ""), ["rc=0"]);
   // no lease record at all: nothing to want, nothing applied
   const none = fakeRoot();
   assert.deepEqual(drive(none, "want", "wlan0"), ["rc=0 router= dns="]);
+});
+
+test("internet: a join that never had DNS does not clear another connection's resolver", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  // no lease DNS: nothing was ever set, so withdrawing is a no-op and netd is not asked
+  assert.deepEqual(drive(e, "apply", "wlan0", "192.168.1.1", ""), ["rc=0"]);
+  assert.ok(!commands(e).some((l) => l.includes("clearnetdns")), commands(e).join("\n"));
+  assert.ok(!commands(e).some((l) => l.includes("setnetdns")), commands(e).join("\n"));
+  // a renewal that only changes the router leaves the resolver alone too
+  writeFileSync(join(e.run, "dhcp.lease"), `ifname=wlan0 ip=192.168.1.50 secs=3600 got=${monoMs()} fixture=1 router=192.168.1.9\n`);
+  assert.deepEqual(drive(e, "apply", "wlan0", "192.168.1.9", ""), ["rc=0"]);
+  assert.ok(!commands(e).some((l) => l.includes("clearnetdns")), commands(e).join("\n"));
+  assert.ok(commands(e).includes(`/system/bin/ip route add default via 192.168.1.9 dev wlan0 metric ${contract.wifi.internet_metric}`));
 });
 
 test("internet: a join with it on and no router in the lease still comes up, without router or DNS in the state", () => {
