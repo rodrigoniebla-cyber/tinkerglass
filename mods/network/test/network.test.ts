@@ -549,6 +549,28 @@ test("internet: a renewal's router and DNS are read from the lease and applied; 
   assert.deepEqual(drive(none, "want", "wlan0"), ["rc=0 router= dns="]);
 });
 
+test("internet: down keeps the record when netd refuses to clear, and a later down finishes it", () => {
+  // a state file whose holder is gone (as after a session stop) but which records that netd's resolver is
+  // this link's: `down` must clear it, and must not delete the record when netd refuses
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  writeFileSync(stateFile(e), [
+    "state=up", "link=wifi", "mode=join", "pid=999999", "start=1", "interface=wlan0",
+    "address=192.168.1.50", "ssid=Home", "since=1", "band=both", "country=",
+    "router=192.168.1.1", "dns=192.168.1.1", "dns_owned=1",
+  ].join("\n") + "\n");
+  writeFileSync(join(e.root, "dry/ndc.exit"), "1\n");
+  const first = cli(e, "down");
+  assert.equal(first.code, 0, first.err);
+  assert.ok(commands(e).includes("/system/bin/ndc resolver clearnetdns 0"), commands(e).join("\n"));
+  assert.ok(existsSync(stateFile(e)), "the record must stay while netd still holds the servers");
+  // the next down reads it without a live holder and succeeds, then the record goes
+  writeFileSync(join(e.root, "dry/ndc.exit"), "0\n");
+  const second = cli(e, "down");
+  assert.equal(second.code, 0, second.err);
+  assert.equal(commands(e).filter((l) => l === "/system/bin/ndc resolver clearnetdns 0").length, 2);
+  assert.ok(!existsSync(stateFile(e)), "the record goes once the resolver is clear");
+});
+
 test("internet: a long DHCP DNS list is cut to whole servers and the lease is still recorded", () => {
   const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
   const many = Array.from({ length: 40 }, (_, i) => `10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`).join(" ");

@@ -52,13 +52,14 @@ int wifi_up(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a
 /* Also what an earlier run left (our daemons, by pidfile); idempotent. The interface is reset only when this
  * run configured it, one of our daemons was running or a dead holder's state recorded it (wifi_adopt), and
  * never while a hostapd or wpa_supplicant that is not ours runs: DJI's Wi-Fi may hold it. */
-void wifi_down(void) {
+int wifi_down(void) {
     int ours = daemons_stop(TG_WIFI_DOWN_MS);
     int mine = g_used || ours;
+    int reset = 0;
     /* DNS is cleared only when this link set it (iface_reset); an adopted link inherits that from the
-     * state file's dns= record, through wifi_dns_owned below */
+     * state file's dns_owned record, through wifi_adopt */
     if (mine && !proc_find("hostapd") && !proc_find("wpa_supplicant") && (g_if[0] || iface_find(g_if, sizeof g_if) == 0))
-        iface_reset(g_if);
+        reset = iface_reset(g_if);
     static const char *const files[] = { "hostapd.conf", "wpa_supplicant.conf", "dnsmasq.conf", "dnsmasq.leases", DHCP_LEASE_FILE };
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
         char p[NET_PATH_MAX];
@@ -67,6 +68,7 @@ void wifi_down(void) {
     }
     g_used = 0;
     g_if[0] = 0;
+    return reset;
 }
 
 /* only a name this link could have used: a damaged state file names nothing else. dns_owned: the dead

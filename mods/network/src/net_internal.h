@@ -49,7 +49,8 @@ typedef struct {
     const char *name;
     /* 0 with the interface and its address, or a NET_FAIL_* with the reason in err and everything undone */
     int (*up)(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a, char *err, size_t n);
-    void (*down)(void);
+    /* 0 when the link is down; -1 when its DNS could not be cleared (the state record must stay) */
+    int (*down)(void);
     /* 1 while the link holds for c; 0 with the reason why it no longer does */
     int (*alive)(const net_cfg_t *c, char *why, size_t n);
     /* the interface a holder that died without its teardown had configured (the state file's record): the
@@ -61,7 +62,7 @@ const net_link_t *link_of(net_mode_t mode);
 /* the link of that name (the state file's link=), or NULL */
 const net_link_t *link_named(const char *name);
 /* every link down, also what an earlier run left; idempotent */
-void links_down(void);
+int links_down(void);
 const char *mode_name(net_mode_t mode);
 net_mode_t mode_parse(const char *s);
 
@@ -137,7 +138,7 @@ int iface_prefix(const char *ifname);
 int iface_flush(const char *ifname, char *err, size_t n);
 int iface_add(const char *ifname, const char *cidr, char *err, size_t n);
 int iface_up(const char *ifname, char *err, size_t n);
-void iface_reset(const char *ifname);
+int iface_reset(const char *ifname);
 /* a joined link as the goggles' internet (setting "internet"): the DHCP router as the default route at
  * TG_WIFI_INTERNET_METRIC; 0 set, -1 without a usable router (the link still comes up) */
 int iface_internet(const char *ifname, const char *router);
@@ -153,7 +154,7 @@ void iface_dns_own(int owned);
  * is associated (or reassociating for a bounded time) and still inside its band (the firmware roams without
  * asking wpa_supplicant). */
 int wifi_up(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a, char *err, size_t n);
-void wifi_down(void);
+int wifi_down(void);
 int wifi_alive(const net_cfg_t *c, char *why, size_t n);
 void wifi_adopt(const char *ifname, int dns_owned);
 

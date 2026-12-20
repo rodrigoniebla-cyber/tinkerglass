@@ -778,12 +778,20 @@ static int cmd_down(const state_t *want) {
         return EXIT_FAIL;
     }
     int k = state_live(&s);
+    /* A record whose holder is gone is no link, but it can still say that netd's resolver is this link's:
+     * a teardown that could not clear it kept the record for the next down (see the end of this function). */
+    state_t kept;
+    int retained = k == ST_NONE && state_read(&kept) != ST_NONE && kept.dns_owned && kept.ifname[0];
     if (want && (k == ST_NONE || !same_holder(&s, want))) {
-        if (k == ST_NONE) say("no link is up: nothing to release");
+        if (k == ST_NONE) say(retained ? "no link is up: only its resolver record is left" : "no link is up: nothing to release");
         else say("the link is held by %ld:%llu now, not %ld:%llu: left up", s.pid, s.start, want->pid, want->start);
-        close(lock);
-        puts("changed=0");
-        return 0;
+        if (!retained) {
+            close(lock);
+            puts("changed=0");
+            return 0;
+        }
+        s = kept;               /* nothing else to take down: only the resolver it still owns */
+        k = ST_NONE;
     }
     if (k != ST_NONE) {
         /* Without the mark a holder taking over (handoff) could not tell its reservation is cancelled and would
@@ -814,7 +822,15 @@ static int cmd_down(const state_t *want) {
          * before applying leaves another source's servers alone */
         if (l) l->adopt(s.ifname, s.dns_owned);
     }
-    links_down();
+    /* The state file is the only record that netd's resolver is this link's (the holder's memory is gone).
+     * When clearing it failed, the record stays for the next down to read: state_live would call it stale,
+     * so cmd_down reads it by path below and not through the holder check. */
+    if (links_down() < 0) {
+        say("netd's resolver could not be cleared: the state records it, so a later down tries again");
+        close(lock);
+        puts(want ? "changed=1" : k != ST_NONE ? "down" : "already down");
+        return 0;
+    }
     state_remove();
     close(lock);
     puts(want ? "changed=1" : k != ST_NONE ? "down" : "already down");

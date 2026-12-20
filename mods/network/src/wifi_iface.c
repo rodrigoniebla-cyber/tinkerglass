@@ -154,18 +154,19 @@ int iface_prefix(const char *ifname) {
     return __builtin_popcount(((const struct sockaddr_in *)&ifr.ifr_netmask)->sin_addr.s_addr);
 }
 
-/* no address, link down; best effort. DNS is cleared only when this link set it: an internet-off
- * join or a hotspot never touched netd's resolver, and clearing it would take DNS from programs
- * that did not get theirs from us. */
-void iface_reset(const char *ifname) {
+/* no address, link down. DNS is cleared only when this link set it: an internet-off join or a hotspot never
+ * touched netd's resolver, and clearing it would take DNS from programs that did not get theirs from us.
+ * -1 when the resolver could not be cleared: the caller keeps the record that says it is ours, so a later
+ * teardown tries again rather than leaving the servers in netd for good. */
+int iface_reset(const char *ifname) {
     const char *flush[] = { TG_WIFI_IP, "addr", "flush", "dev", ifname, NULL };
     const char *down[] = { TG_WIFI_IP, "link", "set", ifname, "down", NULL };
-    /* best effort, and the ownership record outlives a failure: iface_dns_off keeps it when netd refused, so
-     * the next teardown tries again rather than leaving the servers in netd for good */
+    int dns = 0;
     iface_internet_off(ifname);
-    if (iface_dns_owned()) iface_dns_off();
+    if (iface_dns_owned() && iface_dns_off() < 0) dns = -1;
     sys_run(flush, RESET_MS, NULL, 0);
     sys_run(down, RESET_MS, NULL, 0);
+    return dns;
 }
 
 /* The joined link as the goggles' internet: the DHCP router as the default route at TG_WIFI_INTERNET_METRIC

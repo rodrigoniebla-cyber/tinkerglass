@@ -16,4 +16,4 @@ const net_link_t *link_of(net_mode_t mode) {
 
 const net_link_t *link_named(const char *name) { return !strcmp(name, WIFI.name) ? &WIFI : NULL; }
 
-void links_down(void) { WIFI.down(); }
+int links_down(void) { return WIFI.down(); }
