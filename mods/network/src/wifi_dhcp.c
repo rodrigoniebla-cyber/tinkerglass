@@ -36,6 +36,13 @@ static int lease_record(const char *ifname, const char *ip, int internet) {
     sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
     int k = snprintf(b, sizeof b, "ifname=%s ip=%s secs=%ld got=%lld", ifname, ip, s, sys_ms());
     if (k < 0 || (size_t)k >= sizeof b) return -1;
+    /* a dry run's record is a fixture: its udhcpc does not run, so `lease()` keeps this one (any other
+     * record in a dry run is stale, as in a real run). Marked before the lists, which run to the line's end. */
+    if (wifi_dry_run()) {
+        int e = snprintf(b + k, sizeof b - (size_t)k, " fixture=1");
+        if (e < 0 || (size_t)e >= sizeof b - (size_t)k) return -1;
+        k += e;
+    }
     if (internet) {
         const char *router = getenv("router"), *dns = getenv("dns");
         /* the gateway is the first router in udhcpc's list (RFC 3442: the first is preferred) */
@@ -53,7 +60,9 @@ static int lease_record(const char *ifname, const char *ip, int internet) {
         }
     }
     int e = snprintf(b + k, sizeof b - (size_t)k, "\n");
-    return e > 0 && (size_t)e < sizeof b - (size_t)k ? sys_publish(p, 0644, b, (size_t)(k + e), 0) : -1;
+    if (e < 0 || (size_t)e >= sizeof b - (size_t)k) return -1;
+    k += e;
+    return sys_publish(p, 0644, b, (size_t)k, 0) == 0 ? 0 : -1;
 }
 
 int wifi_dhcp_event(int argc, char **argv) {

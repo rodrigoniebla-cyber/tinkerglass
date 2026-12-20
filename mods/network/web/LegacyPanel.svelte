@@ -170,7 +170,7 @@
       </label>
       <label class="small field"><span>Internet over the join</span>
         <input id="network-internet" type="checkbox" checked={n.internet} disabled={locked} onchange={(e) => save("internet", e.currentTarget.checked)} />
-        <span class="muted">Give every program the joined network's router (default route) and DNS. Needed by the Marketplace mod to reach the proxy; off, the link only reaches the goggles' own address (Screen Cast). A route on another interface stays preferred.</span>
+        <span class="muted">Give every program the joined network's router (default route) and DNS; off, no default route is added and netd's DNS is left alone (Screen Cast). A route on another interface stays preferred when its metric is lower.</span>
       </label>
     {/if}
   </div>

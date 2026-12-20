@@ -26,7 +26,7 @@ export interface Network {
   channel: number;
   channel_5g: string;
   band: Band;
-  /** join only: the joined network as the goggles' internet (its router and DNS), for the Marketplace */
+  /** join only: the joined network as the goggles' internet (its router and DNS), for programs on the goggles */
   internet: boolean;
   country: string;
 }

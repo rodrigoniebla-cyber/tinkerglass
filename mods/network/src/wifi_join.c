@@ -176,12 +176,22 @@ typedef struct {
 
 /* the lease the script recorded; -1 when there is none or it is malformed. Fields are keyed
  * ("ifname=… router=… dns=…"): a router and a DNS list are both space-separated, so position alone
- * could not tell them apart. */
+ * could not tell them apart. The DNS list is written last and runs to the end of the line: it is
+ * itself space-separated, so a token loop would keep only its first server. */
 static int lease_read(lease_t *l) {
     char p[NET_PATH_MAX], b[384];
     memset(l, 0, sizeof *l);
     sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
     if (sys_read(p, b, sizeof b) <= 0) return -1;
+    char *dns = strstr(b, " dns=");
+    if (dns) {
+        dns += 5;
+        size_t k = strcspn(dns, "\n");
+        if (k >= sizeof l->dns) k = sizeof l->dns - 1;
+        memcpy(l->dns, dns, k);
+        l->dns[k] = 0;
+        *dns = 0;           /* the token loop below must not see the list */
+    }
     int got_if = 0, got_ip = 0, got_secs = 0, got_at = 0;
     char *save = NULL;
     for (char *t = strtok_r(b, " \n", &save); t; t = strtok_r(NULL, " \n", &save)) {
@@ -196,9 +206,20 @@ static int lease_read(lease_t *l) {
         else if (!strcmp(t, "router")) {
             if (strspn(v, "0123456789.") == strlen(v) && strchr(v, '.'))
                 snprintf(l->router, sizeof l->router, "%s", v);
-        } else if (!strcmp(t, "dns")) snprintf(l->dns, sizeof l->dns, "%s", v);
+        }
     }
     return got_if && got_ip && got_secs && got_at && l->secs > 0 ? 0 : -1;
+}
+
+/* A record the host test injected in place of the script's: marked `fixture=1`, which the script never
+ * writes. The dry run keeps such a record and drops every other one as a real run does, so a stale record
+ * a dead holder left is still rejected in a dry run. */
+static int lease_is_fixture(const char *p) {
+    char b[384];
+    if (sys_read(p, b, sizeof b) <= 0) return 0;
+    for (const char *t = b; (t = strstr(t, "fixture=")) != NULL; t += 8)
+        if (t == b || t[-1] == ' ') return t[8] == '1';
+    return 0;
 }
 
 /* udhcpc ignores its script's exit status: the lease counts once the script recorded it, for this interface. A
@@ -207,8 +228,7 @@ static int lease(const net_cfg_t *c, const char *ifname, char *ip, size_t ipn, c
     char self[NET_PATH_MAX], p[NET_PATH_MAX];
     if (self_path(self, sizeof self, err, n)) return -1;
     sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
-    /* the dry run's udhcpc is not run: a lease the test wrote there stands in for the script's record */
-    if (!wifi_dry_run()) unlink(p);
+    if (!(wifi_dry_run() && lease_is_fixture(p))) unlink(p);
     const char *argv[] = { TG_WIFI_BUSYBOX, "udhcpc", "-n", "-q", "-t", "4", "-T", "3", "-i", ifname, "-s", self, NULL };
     char out[256], what[96];
     /* the script is this program run again: tell it the mode this run is in, which `up join` may have
@@ -330,4 +350,11 @@ int join_internet_readd(const char *ifname) {
     lease_t l;
     if (lease_read(&l) || !l.router[0]) return 0;
     return iface_internet(ifname, l.router);
+}
+
+/* The record's id: it changes whenever the script records a lease (bound or renew), which is the only time
+ * the address may have been flushed, and with it the interface's routes. -1 without a record. */
+long long join_lease_id(void) {
+    lease_t l;
+    return lease_read(&l) ? -1 : l.got;
 }

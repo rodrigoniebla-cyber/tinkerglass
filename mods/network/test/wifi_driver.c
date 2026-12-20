@@ -66,6 +66,11 @@ int main(int argc, char **argv) {
         printf("down\n");
     } else if (!strcmp(cmd, "keep")) {
         printf("rc=%d\n", join_keep());
+    } else if (!strcmp(cmd, "lease-id")) {
+        printf("id=%lld\n", join_lease_id());
+    } else if (!strcmp(cmd, "readd") && argc == 3) {
+        /* readd <ifname>: the default route from the lease, as the holder's poll installs it */
+        printf("rc=%d\n", join_internet_readd(argv[2]));
     } else if (!strcmp(cmd, "now")) {
         printf("%lld\n", sys_ms());     /* the clock leases are recorded on */
     } else if (!strcmp(cmd, "assoc") && argc == 3) {

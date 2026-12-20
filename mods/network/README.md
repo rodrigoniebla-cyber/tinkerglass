@@ -13,10 +13,10 @@ Two modes, `hotspot` and `join`, shown on the goggles and in the app as **Hotspo
 - **join**, Join: the goggles join the Wi-Fi network `ssid` (2.4 or 5 GHz, kept to `band`) with `psk`
   (empty: open) and take an address by DHCP (busybox udhcpc). With **Internet over the join** on
   (`internet`, off by default) the DHCP router becomes the default route (metric 600, so a route
-  on another interface still wins) and the lease's DNS servers are given to netd's resolver
+  on another interface with a lower metric still wins) and the lease's DNS servers are given to netd's resolver
   (`ndc resolver setnetdns`, removed on down: the goggles have no `resolv.conf`, and bionic asks
   netd), so every program on the goggles reaches the internet; off, no default route is added,
-  netd's DNS is left alone and the link only reaches the goggles' own address.
+  netd's DNS is left alone: the goggles keep their own routes and resolver.
 - **DJI's Wi-Fi comes first**: `dji_network` owns the radio while the goggles' own Wi-Fi is on.
   While a hostapd or wpa_supplicant not ours runs, `up` refuses with its pid and touches nothing.
   It stops only the processes it started (pidfiles in its run directory) and leaves the driver
@@ -46,7 +46,7 @@ the default.
 | `channel` | `6` | 2.4 GHz hotspot channel, 1 to 13 |
 | `channel_5g` | `36` | 5 GHz hotspot channel: `36`, `40`, `44`, `48` |
 | `band` | `both` | join scanning and association only: `both`, `5low`, `5`, `24` (below) |
-| `internet` | off | join only: the joined network as the goggles' internet: its DHCP router as the default route (metric 600) and its DNS servers given to netd's resolver (and recorded in the state file). Off, the link only reaches the goggles' own address (Screen Cast). A default route on another interface with a lower metric still wins, so a USB host route stays preferred |
+| `internet` | off | join only: the joined network as the goggles' internet: its DHCP router as the default route (metric 600) and its DNS servers given to netd's resolver (and recorded in the state file). Off, no default route is added and netd's DNS is left alone (Screen Cast needs only the link). A default route on another interface stays preferred when its metric is lower than 600 (a USB host route's usually is) |
 | `country` | `US` | 5 GHz hotspot country; a saved ISO country code wins, empty uses the default |
 
 They apply at once: while a link is up, its holder sees a change of the mode or of the settings that

@@ -357,12 +357,30 @@ static int publish_address(state_t *me) {
     return changed;
 }
 
+/* Publish the state's router and DNS after join_internet_sync changed them. 1 when stored (or nothing to
+ * store), 0 when the lock was busy or the write failed: the next poll tries again. */
+static int publish_internet(state_t *me) {
+    int l = lock_take(0, 0);
+    if (l < 0) return 0;
+    int done = 1;
+    state_t cur;
+    if (state_names(me, &cur) && cur.kind == ST_UP) {
+        snprintf(cur.router, sizeof cur.router, "%s", me->router);
+        snprintf(cur.dns, sizeof cur.dns, "%s", me->dns);
+        done = state_store(&cur, 0) == 0;
+    }
+    close(l);
+    return done;
+}
+
 /* cfg: the settings the link came up with; asked: the configured ones then; want: the mode `up` named, if any.
  * A change of the configured mode restarts in that mode; otherwise only the running mode's settings count. */
 static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *cfg, const net_cfg_t *asked, const char *want) {
     sys_stop_on(&g_stop);
     state_t me = *held;
     long long next = sys_ms() + TG_NETWORK_HOLD_POLL_MS;
+    long long lease_id = join_lease_id();     /* the lease whose route is installed */
+    int publish_pending = 0;                  /* router and DNS changed but not yet stored */
     int restarting = 0;
     while (!g_stop) {
         sys_nap(200);
@@ -392,23 +410,23 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
             say("%s %s: %s, taking it down", me.link, me.mode, why);
             break;
         }
-        int readdressed = publish_address(&me);
+        publish_address(&me);
         if (cfg->mode == NET_JOIN && cfg->internet && me.ifname[0]) {
-            /* a new address dropped the interface's routes with the old one: the default route goes back */
-            if (readdressed) join_internet_readd(me.ifname);
-            /* a renewal can change the router or the DNS list, or remove either: publish what changed */
-            if (join_internet_sync(me.ifname, me.router, sizeof me.router, me.dns, sizeof me.dns)) {
-                int l = lock_take(0, 0);
-                if (l >= 0) {
-                    state_t cur;
-                    if (state_names(&me, &cur) && cur.kind == ST_UP) {
-                        snprintf(cur.router, sizeof cur.router, "%s", me.router);
-                        snprintf(cur.dns, sizeof cur.dns, "%s", me.dns);
-                        state_store(&cur, 0);
-                    }
-                    close(l);
-                }
+            /* a renewal can change the router or the DNS list, or remove either: install and publish it */
+            char was_router[INET_ADDRSTRLEN];
+            snprintf(was_router, sizeof was_router, "%s", me.router);
+            if (join_internet_sync(me.ifname, me.router, sizeof me.router, me.dns, sizeof me.dns)) publish_pending = 1;
+            /* A lease the script recorded may have flushed the address, and the kernel drops the interface's
+             * routes with it: the default route goes back. The record's id is the trigger, not the address,
+             * since a renewal can change the prefix only (the address string is then the same). A failed
+             * reinstall is retried on the next poll: the route is still missing. */
+            long long id = join_lease_id();
+            if (id >= 0 && id != lease_id) {
+                int routed = strcmp(was_router, me.router) != 0;     /* sync just installed the new router */
+                if (routed || join_internet_readd(me.ifname) == 0) lease_id = id;
             }
+            /* publishing can fail (the lock is busy, the state cannot be written): retry until it holds */
+            if (publish_pending && publish_internet(&me)) publish_pending = 0;
         }
         status_publish(1);
     }

@@ -84,7 +84,7 @@ export function networkText(n: Network, showPsk: boolean): string {
     `hot. pass: ${showPsk ? (n.ap_psk || "(none: an open network)") : PSK[pskState(n.ap_psk)]}`,
     `channel:   ${apChannel(n)} (${n.hotspot_5g ? "5 GHz, --channel_5g" : "2.4 GHz, --channel"}, hotspot only)`,
     `band:      ${BAND[n.band]}`,
-    `internet:  ${n.internet ? "on: the joined network's router and DNS for every program (the Marketplace needs it)" : "off: the link reaches only the goggles' own address"}`,
+    `internet:  ${n.internet ? "on: the joined network's router and DNS for every program" : "off: no default route, netd's DNS left alone"}`,
     `country:   ${n.country || FALLBACK_COUNTRY} (5 GHz hotspot; --country=CC overrides)`,
   ];
   lines.push(`address:   ${n.mode === "hotspot" ? AP_ADDRESS : "given by the network's DHCP"}`);

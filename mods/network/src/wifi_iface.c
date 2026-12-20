@@ -167,7 +167,7 @@ void iface_reset(const char *ifname) {
 }
 
 /* The joined link as the goggles' internet: the DHCP router as the default route at TG_WIFI_INTERNET_METRIC
- * (a host's route on another interface, or on the USB link, still wins: lower metric), replacing a route an
+ * (a host's route on another interface, or on the USB link, still wins while its metric is lower), replacing a route an
  * earlier lease of this interface left (a renewal can hand out another router). 0 when set. */
 int iface_internet(const char *ifname, const char *router) {
     if (!router || !*router || strspn(router, "0123456789.") != strlen(router) || strchr(router, '.') == NULL) {
