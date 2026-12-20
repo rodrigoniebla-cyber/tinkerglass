@@ -89,6 +89,16 @@ int main(int argc, char **argv) {
         printf("first=%d owned=%d\n", first, owned);
         int rc = join_internet_apply(argv[2], argv[5], argv[6], &owned);
         printf("rc=%d owned=%d\n", rc, owned);
+    } else if (!strcmp(cmd, "applyretry") && argc == 5) {
+        /* applyretry <ifname> <router> <dns>: set the list, withdraw it (failing the first time if the dry
+         * run says so), and retry the withdrawal, all in one process, as the holder's polls run them */
+        int owned = 0;
+        int first = join_internet_apply(argv[2], argv[3], argv[4], &owned);
+        printf("first=%d owned=%d\n", first, owned);
+        int rc = join_internet_apply(argv[2], "", "", &owned);
+        printf("withdraw=%d owned=%d\n", rc, owned);
+        rc = join_internet_apply(argv[2], "", "", &owned);
+        printf("retry=%d owned=%d\n", rc, owned);
     } else if (!strcmp(cmd, "now")) {
         printf("%lld\n", sys_ms());     /* the clock leases are recorded on */
     } else if (!strcmp(cmd, "assoc") && argc == 3) {

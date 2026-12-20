@@ -207,11 +207,8 @@ static void dry_log(const char *fmt, ...) {
     close(fd);
 }
 
-/* After a program ran, each file in dry/<program>.then/ replaces the one of that name in dry/: what a later
- * command answers (a channel that changed while DHCP ran, a command that fails the second time). */
-static void dry_then(const char *prog) {
-    char dir[NET_PATH_MAX];
-    sys_path(dir, sizeof dir, "/dry/%s.then", prog);
+/* Replace dry/<name> with every file of that name in `dir`. */
+static void dry_take(const char *dir) {
     DIR *d = opendir(dir);
     if (!d) return;
     struct dirent *e;
@@ -225,6 +222,36 @@ static void dry_then(const char *prog) {
     closedir(d);
 }
 
+/* After a program ran, each file in dry/<program>.then/ replaces the one of that name in dry/: what a later
+ * command answers (a channel that changed while DHCP ran, a command that fails the second time). */
+static void dry_then(const char *prog) {
+    char dir[NET_PATH_MAX];
+    sys_path(dir, sizeof dir, "/dry/%s.then", prog);
+    dry_take(dir);
+}
+
+/* Before it runs, the lowest-numbered dry/<program>.queue/<n>/ replaces the files in dry/ and is used up:
+ * a command that answers differently each of several times (a clear that fails, then succeeds). */
+static void dry_queue(const char *prog) {
+    char dir[NET_PATH_MAX];
+    sys_path(dir, sizeof dir, "/dry/%s.queue", prog);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    int next = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        int n = atoi(e->d_name);
+        if (n > 0 && (!next || n < next)) next = n;
+    }
+    closedir(d);
+    if (!next) return;
+    char step[NET_PATH_MAX + 32];
+    snprintf(step, sizeof step, "%s/%d", dir, next);
+    dry_take(step);
+    rmdir(step);
+}
+
 /* dry/<program> is its output, dry/<program>.exit its exit status (0 without one) */
 static int dry_command(const char *const argv[], char *out, size_t n) {
     char line[768] = "", p[NET_PATH_MAX], code[16];
@@ -235,6 +262,7 @@ static int dry_command(const char *const argv[], char *out, size_t n) {
     dry_log("%s", line);
     const char *prog = strrchr(argv[0], '/');
     prog = prog ? prog + 1 : argv[0];
+    dry_queue(prog);
     if (out && n) {
         sys_path(p, sizeof p, "/dry/%s", prog);
         if (sys_read(p, out, n) < 0) out[0] = 0;
@@ -275,15 +303,18 @@ static int g_shared_group;
 
 void sys_share_group(void) { g_shared_group = 1; }
 
-static void exec_child(const char *const argv[], int outfd) {
+static void exec_child(const char *const argv[], int outfd, pid_t runner) {
     if (!g_shared_group) setpgid(0, 0);
     /* A command that outlives the runner must not: the holder is killed outright on a forced stop, and an
      * `ndc resolver` it left pending would then change the resolver after the teardown, or after a successor
-     * set its own. The parent's death kills it, so what it was told to do cannot land late. */
+     * set its own. The parent's death kills it, so what it was told to do cannot land late. `runner` was
+     * the parent's pid before the fork: if the parent died before the death signal was set, getppid() is
+     * then the reaper (or another process), not this value, and the command must not run at all. */
 #ifdef __linux__
-    pid_t parent = getppid();
     prctl(PR_SET_PDEATHSIG, SIGKILL);
-    if (getppid() != parent) _exit(127);     /* the runner died before the prctl: nothing to run for */
+    if (getppid() != runner) _exit(127);
+#else
+    (void)runner;
 #endif
     int nul = open("/dev/null", O_RDONLY);
     if (nul >= 0) dup2(nul, 0);
@@ -348,8 +379,9 @@ static int run(const char *const argv[], int ms, int stoppable, char *out, size_
     } else {
         outfd = open("/dev/null", O_RDWR | O_CLOEXEC);
     }
+    pid_t runner = getpid();        /* read before the fork: the child's check must not depend on the parent surviving */
     pid_t pid = fork();
-    if (pid == 0) exec_child(argv, outfd);
+    if (pid == 0) exec_child(argv, outfd, runner);
     if (outfd >= 0) close(outfd);
     if (pid < 0) {
         if (c.fd >= 0) close(c.fd);

@@ -531,16 +531,19 @@ test("internet: a renewal's router and DNS are read from the lease and applied; 
   assert.ok(commands(e).includes("/system/bin/ndc resolver setnetdns 0  192.168.1.1 8.8.8.8"));
   assert.ok(commands(e).includes("/system/bin/ip route del default dev wlan0"));
   assert.ok(commands(e).includes("/system/bin/ndc resolver clearnetdns 0"));
-  // a withdrawal whose clearnetdns fails is a failure the caller retries: setnetdns succeeds, then ndc fails,
-  // and ownership stays (owned=1) for the retry
+  // a withdrawal whose clearnetdns fails is a failure the caller retries: setnetdns succeeds, the first
+  // clearnetdns fails, the retry succeeds — all in one process, as the holder's polls run them. Ownership
+  // stays 1 across the failure and only clears on the successful retry.
   const f = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
-  mkdirSync(join(f.root, "dry/ndc.then"));
-  writeFileSync(join(f.root, "dry/ndc.then/ndc.exit"), "1\n");
-  assert.deepEqual(drive(f, "applythen", "wlan0", "192.168.1.1", "192.168.1.1 8.8.8.8", "", ""),
-    ["first=0 owned=1", "rc=-1 owned=1"]);
-  assert.ok(commands(f).includes("/system/bin/ndc resolver clearnetdns 0"));
-  writeFileSync(join(f.root, "dry/ndc.exit"), "0\n");
-  assert.deepEqual(drive(f, "apply", "wlan0", "", ""), ["rc=0 owned=0"]);
+  // the ndc answers, one per call in order: setnetdns ok, clearnetdns fails, clearnetdns ok
+  for (const [n, rc] of [["1", "0"], ["2", "1"], ["3", "0"]] as const) {
+    mkdirSync(join(f.root, `dry/ndc.queue/${n}`), { recursive: true });
+    writeFileSync(join(f.root, `dry/ndc.queue/${n}/ndc.exit`), rc + "\n");
+  }
+  assert.deepEqual(drive(f, "applyretry", "wlan0", "192.168.1.1", "192.168.1.1 8.8.8.8"),
+    ["first=0 owned=1", "withdraw=-1 owned=1", "retry=0 owned=0"]);
+  assert.equal(commands(f).filter((l) => l === "/system/bin/ndc resolver clearnetdns 0").length, 2);
+  assert.equal(commands(f).filter((l) => l.includes("setnetdns")).length, 1);
   // no lease record at all: nothing to want, nothing applied
   const none = fakeRoot();
   assert.deepEqual(drive(none, "want", "wlan0"), ["rc=0 router= dns="]);
