@@ -43,10 +43,11 @@ export function genHeader(platform: string = targetPlatform()): string {
     `#define TG_SDK_PATCH ${sdk.patch}`,
     `#define TG_SDK_VERSION ${str(device.sdk)}`,
     `#define TG_INDEX_FORMAT ${device.index_format}`,
-    `#define TG_PLATFORM ${str(device.platform)}`,
     "",
   ];
-  const builds = Object.entries(firmware.firmware as Record<string, { build?: string }>)
+  // the firmware versions a mod's release must name to run here: the build it reports and its formal version
+  const verified = ((firmware.platforms as Record<string, { firmware?: Record<string, { build?: string }> }>)[platform]?.firmware) ?? {};
+  const builds = Object.entries(verified)
     .filter(([, f]) => f.build)
     .flatMap(([formal, f]) => [str(f.build!), str(formal.split(".").map((part) => String(Number(part))).join("."))]);
   L.push(`#define TG_MOD_PROXY ${str(proxy.public_url)}`);
