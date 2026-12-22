@@ -1,10 +1,9 @@
 import { sha256Hex, type Bundle, type BundleMod, type FileEntry } from "../bundle.ts";
 import { device } from "../contract.ts";
-import { parse } from "semver";
 import type { GitHubRelease } from "../github-mod.ts";
 import { isCore } from "./manifest.ts";
 import type { ModReleaseIdentity } from "./identity.ts";
-import { readModRelease, type ModRelease } from "./release.ts";
+import { readModRelease, sdkCompatible, type ModRelease } from "./release.ts";
 import { modSource, sameModSource } from "./source.ts";
 
 function addPanelFiles(id: string, mod: ModRelease, files: Map<string, Uint8Array>, entries: FileEntry[]): void {
@@ -47,15 +46,6 @@ async function addMod(
   mods.push({ manifest: mod.meta.manifest, files: entries });
 }
 
-/** Whether a host of SDK `have` can plan with a bundle built for SDK `want`: the same major and no newer,
- * as the device's loader and tgd accept. An exact match would refuse the older core-only bundle a newer
- * host still installs (the tgd it carries commits it), so the rule is compatibility, not equality. */
-function sdkCompatible(want: string, have: string): boolean {
-  const w = parse(want), h = parse(have);
-  if (!w || !h || w.major !== h.major) return false;
-  return w.minor !== h.minor ? w.minor < h.minor : w.patch <= h.patch;
-}
-
 /** Combine a platform bundle with independently verified, pinned releases. */
 export async function composeMods(platform: Bundle, releases: GitHubRelease[]): Promise<Bundle> {
   if (platform.meta.mods.some((m) => !isCore(m.manifest.id)))
@@ -73,6 +63,8 @@ export async function composeMods(platform: Bundle, releases: GitHubRelease[]): 
     const digest = await sha256Hex(release.archive);
     if (digest !== release.digest) throw new Error("release archive digest changed");
     const mod = await readModRelease(release.archive, release.tag);
+    // readModRelease checks against this host's SDK; the loader that runs the release is the platform's
+    fitsPlatform(mod, platform);
     await addMod(mods, files, ids, mod, {
       source: source.url, tag: release.tag, releaseId: release.releaseId, assetId: release.assetId, sha256: digest,
     });
@@ -96,7 +88,15 @@ export async function composeLocalMods(bundle: Bundle, releases: LocalModRelease
   const ids = new Set(mods.map((mod) => mod.manifest.id));
   for (const { sha256, mod } of releases) {
     if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error("invalid local archive digest");
+    fitsPlatform(mod, bundle);
     await addMod(mods, files, ids, mod, { local: true, sha256 });
   }
   return { ...bundle, meta: { ...bundle.meta, mods }, files };
+}
+
+/** Whether the platform's loader starts the release: the same rule it applies to a module's SDK, against the
+ *  platform's SDK rather than this host's (`readModRelease` already checked the latter). */
+function fitsPlatform(mod: ModRelease, platform: Bundle): void {
+  if (!sdkCompatible(mod.meta.sdk, platform.meta.sdk))
+    throw new Error(`${mod.meta.manifest.id} ${mod.meta.manifest.version} is built for SDK ${mod.meta.sdk}, but the selected platform is ${platform.meta.sdk} (same major, not newer)`);
 }
