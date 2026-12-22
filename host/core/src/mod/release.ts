@@ -1,4 +1,4 @@
-import { lte, major, prerelease, valid } from "semver";
+import { prerelease, valid } from "semver";
 import { strFromU8, strToU8, Unzip, UnzipInflate, UnzipPassThrough, zipSync } from "fflate";
 import { sha256Hex, type FileEntry } from "../bundle.ts";
 import { device, KNOWN_PLATFORMS } from "../contract.ts";
@@ -238,9 +238,15 @@ function unzipBounded(zip: Uint8Array, maxBytes: number): { raw: Record<string, 
 }
 
 /** Whether a release built with SDK `release` loads with this app's SDK `app`: the loader's rule, same
- *  major and no newer than the app (docs/mods.md, "Version compatibility"). */
+ *  major and no newer than the app (docs/mods.md, "Version compatibility"). The device's sdk_fits takes
+ *  exactly three decimal components within INT_MAX and no suffix, so anything semver alone would accept
+ *  beyond that (a prerelease, an overflowing component) is refused here rather than at commit. */
 export function sdkCompatible(release: string, app: string = device.sdk): boolean {
-  return valid(release) === release && valid(app) === app && major(release) === major(app) && lte(release, app);
+  const parts = (s: string) => /^\d+\.\d+\.\d+$/.test(s) ? s.split(".").map(Number) : undefined;
+  const r = parts(release), a = parts(app);
+  if (!r || !a || r.some((n) => n > 0x7fffffff) || a.some((n) => n > 0x7fffffff)) return false;
+  if (r[0] !== a[0]) return false;
+  return r[1] !== a[1] ? r[1] < a[1] : r[2] <= a[2];
 }
 
 /** A release this host cannot load: built with an incompatible SDK, or a release.json or manifest that this host's
