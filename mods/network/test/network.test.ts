@@ -594,6 +594,48 @@ test("internet: down keeps the record when netd refuses to clear, and a later do
   assert.ok(!existsSync(stateFile(e)), "the record goes once the resolver is clear");
 });
 
+test("internet: a stale record whose resolver cannot be cleared stops up and stays; a later down finishes it", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  writeFileSync(stateFile(e), [
+    "state=up", "link=wifi", "mode=join", "pid=999999", "start=1", "interface=wlan0",
+    "address=192.168.1.50", "ssid=Home", "since=1", "band=both", "country=",
+    "router=192.168.1.1", "dns=192.168.1.1", "dns_owned=1",
+  ].join("\n") + "\n");
+  writeFileSync(join(e.root, "dry/ndc.exit"), "1\n");
+  const up = cli(e, "up");
+  assert.equal(up.code, 1);
+  assert.match(up.err, /netd's resolver could not be cleared for the earlier link: nothing started/);
+  assert.equal(commands(e).filter((l) => l === "/system/bin/ndc resolver clearnetdns 0").length, 1);
+  assert.ok(!commands(e).some((l) => l.includes("hostapd") || l.includes("wpa_supplicant")), "the new link was not started");
+  assert.equal(fields(readFileSync(stateFile(e), "utf8")).dns_owned, "1", "the record is the only sign the resolver is this link's");
+  writeFileSync(join(e.root, "dry/ndc.exit"), "0\n");
+  assert.equal(cli(e, "down").code, 0);
+  assert.equal(commands(e).filter((l) => l === "/system/bin/ndc resolver clearnetdns 0").length, 2);
+  assert.ok(!existsSync(stateFile(e)), "the record goes once the resolver is clear");
+});
+
+test("internet: a holder whose teardown cannot clear netd's resolver keeps the record; a later down finishes it", async () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5180\n");
+  writeFileSync(join(e.run, "dhcp.lease"), `ifname=wlan0 ip=192.168.1.50 secs=3600 got=${monoMs()} fixture=1 router=192.168.1.1 dns=192.168.1.1 8.8.8.8\n`);
+  const up = cli(e, "up");
+  assert.equal(up.code, 0, up.err);
+  const pid = holderPid(up.out);
+  assert.equal(fields(readFileSync(stateFile(e), "utf8")).dns_owned, "1");
+  writeFileSync(join(e.root, "dry/ndc.exit"), "1\n");
+  process.kill(pid, "SIGTERM");
+  await until("holder exited", () => !running(pid));
+  assert.match(readFileSync(join(e.run, "network.log"), "utf8"), /netd's resolver could not be cleared: the state records it, so a later down tries again/);
+  const kept = fields(readFileSync(stateFile(e), "utf8"));
+  assert.deepEqual([kept.interface, kept.dns_owned], ["wlan0", "1"], "the holder's record stays with the ownership it kept");
+  // the next down reads the record without a live holder, clears the resolver and only then removes it
+  writeFileSync(join(e.root, "dry/ndc.exit"), "0\n");
+  const down = cli(e, "down");
+  assert.equal(down.code, 0, down.err);
+  assert.ok(commands(e).some((l) => l === "/system/bin/ndc resolver clearnetdns 0"), commands(e).join("\n"));
+  assert.ok(!existsSync(stateFile(e)), "the record goes once the resolver is clear");
+});
+
 test("internet: a long DHCP DNS list is cut to whole servers and the lease is still recorded", () => {
   const e = fakeRoot({ conf: "mode=join\nssid=Home\ninternet=1\n" });
   const many = Array.from({ length: 40 }, (_, i) => `10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`).join(" ");

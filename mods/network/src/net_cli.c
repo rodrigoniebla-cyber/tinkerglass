@@ -465,12 +465,29 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
     }
     int lock;
     if (holder_release(&me, &lock)) {
-        link->down();
-        state_t cur;
-        if (!(restarting && restart(&me, want, lock, asked->mode)) && state_names(&me, &cur)) state_remove();
+        if (link->down() == 0) {
+            state_t cur;
+            if (!(restarting && restart(&me, want, lock, asked->mode)) && state_names(&me, &cur)) state_remove();
+        } else {
+            /* the record is the only sign that netd's resolver is this link's: it stays for a later
+             * down, and the link is not restarted over it */
+            say("netd's resolver could not be cleared: the state records it, so a later down tries again");
+        }
     }
     if (lock >= 0) close(lock);
     _exit(0);
+}
+
+/* A link brought up before its holder owns it: down it. 0 when it is down; -1 when netd's resolver could not be
+ * cleared: the state then keeps what the link set (interface, DNS, dns_owned) under this process, which is about
+ * to exit, so a later down reads the record and finishes the withdrawal. */
+static int undo(const state_t *mine, const net_link_t *link) {
+    if (link->down() == 0) return 0;
+    state_t keep = *mine;
+    keep.kind = ST_STOPPING;
+    state_store(&keep, 0);
+    say("netd's resolver could not be cleared: the state records it, so a later down tries again");
+    return -1;
 }
 
 /* The child publishes itself as the holder under the lock, and only while the state still names the starter.
@@ -491,8 +508,8 @@ static int handoff(const state_t *mine, const state_t *starter, const net_link_t
     int ours = state_read(&cur) == ST_STARTING && same_holder(&cur, starter);
     int rc = ours && state_store(mine, 0) == 0 ? 0 : -1;
     if (rc && ours) {
-        link->down();
-        start_failed("cannot publish the link holder");
+        if (undo(mine, link) == 0) start_failed("cannot publish the link holder");
+        else status_failed("Could not start", "cannot publish the link holder", 0);
     }
     close(lock);
     return rc;
@@ -500,15 +517,15 @@ static int handoff(const state_t *mine, const state_t *starter, const net_link_t
 
 /* The child died before it answered: whatever it brought up or published is undone, unless the state names
  * someone else by now. */
-static void handoff_lost(pid_t child, const state_t *starter, const net_link_t *link) {
+static void handoff_lost(pid_t child, const state_t *mine, const net_link_t *link) {
     waitpid(child, NULL, 0);
     int lock = lock_take(TG_NETWORK_STOP_WAIT_MS, 0);
     if (lock < 0) return;
     state_t cur;
     int k = state_read(&cur);
-    if (k == ST_NONE || same_holder(&cur, starter) || cur.pid == child) {
-        link->down();
-        start_failed("the process that holds the link up did not start");
+    if (k == ST_NONE || same_holder(&cur, mine) || cur.pid == child) {
+        if (undo(mine, link) == 0) start_failed("the process that holds the link up did not start");
+        else status_failed("Could not start", "the process that holds the link up did not start", 0);
     }
     close(lock);
 }
@@ -627,7 +644,17 @@ static int cmd_up(const char *want, int restarting, int was) {
         if (!reserved && state_store(&mine, 1) < 0) {
             int e = errno;
             state_t other;
-            if (e == EEXIST && state_live(&other) == ST_NONE) state_remove();
+            int stale = e == EEXIST && state_live(&other) == ST_NONE;
+            /* a stale record can still say netd's resolver is a link's, and it is the only record of
+             * that: the new state may replace it only once the resolver is clear */
+            const net_link_t *old = stale && other.dns_owned && other.ifname[0] ? link_named(other.link) : NULL;
+            if (old) old->adopt(other.ifname, other.dns_owned);
+            if (old && links_down() < 0) {
+                close(lock);
+                say("netd's resolver could not be cleared for the earlier link: nothing started, a later down tries again");
+                return EXIT_FAIL;
+            }
+            if (stale) state_remove();
             if (e != EEXIST) status_failed("Could not start", "cannot write the network state", 0);
             close(lock);
             if (e == EEXIST) continue;
@@ -640,9 +667,23 @@ static int cmd_up(const char *want, int restarting, int was) {
         char err[400];
         net_addr_t addr;
         int rc = link->up(&cfg, &g_stop, &addr, err, sizeof err);
+        if (rc == 0) {
+            snprintf(mine.ifname, sizeof mine.ifname, "%s", addr.ifname);
+            snprintf(mine.address, sizeof mine.address, "%s", addr.ip);
+            if (cfg.mode == NET_AP && cfg.channel > 14) memcpy(mine.country, cfg.country, sizeof mine.country);
+            if (cfg.mode == NET_JOIN && cfg.internet) {
+                snprintf(mine.router, sizeof mine.router, "%s", addr.router);
+                snprintf(mine.dns, sizeof mine.dns, "%s", addr.dns);
+                mine.dns_owned = addr.dns_owned;
+            }
+            mine.kind = ST_UP;
+            mine.starter_pid = starter.pid;
+            mine.starter_start = starter.start;
+        }
         if (rc == 0 && g_stop) {
-            link->down();
-            rc = -1;
+            say("stopped while the link came up");
+            if (undo(&mine, link) == 0) state_remove();
+            return EXIT_FAIL;
         }
         if (rc) {
             say("%s", g_stop ? "stopped while the link came up" : err);
@@ -650,17 +691,6 @@ static int cmd_up(const char *want, int restarting, int was) {
             else link_failed(rc, &cfg, err);
             return EXIT_FAIL;
         }
-        snprintf(mine.ifname, sizeof mine.ifname, "%s", addr.ifname);
-        snprintf(mine.address, sizeof mine.address, "%s", addr.ip);
-        if (cfg.mode == NET_AP && cfg.channel > 14) memcpy(mine.country, cfg.country, sizeof mine.country);
-        if (cfg.mode == NET_JOIN && cfg.internet) {
-            snprintf(mine.router, sizeof mine.router, "%s", addr.router);
-            snprintf(mine.dns, sizeof mine.dns, "%s", addr.dns);
-            mine.dns_owned = addr.dns_owned;
-        }
-        mine.kind = ST_UP;
-        mine.starter_pid = starter.pid;
-        mine.starter_start = starter.start;
         /* From here a stop must reach whoever holds the link: block it, so it is neither lost in the fork nor
          * missed between the check and the handoff, and act on it once the holder runs. */
         sigset_t stopsig, before;
@@ -669,24 +699,23 @@ static int cmd_up(const char *want, int restarting, int was) {
         sigaddset(&stopsig, SIGINT);
         sigprocmask(SIG_BLOCK, &stopsig, &before);
         if (g_stop) {
-            link->down();
-            state_remove();
+            if (undo(&mine, link) == 0) state_remove();
             say("stopped while the link came up");
             return EXIT_FAIL;
         }
         int pfd[2];
         if (pipe2(pfd, O_CLOEXEC) < 0) {
             int e = errno;
-            link->down();
-            start_failed("cannot open the link holder's pipe");
+            if (undo(&mine, link) != 0) status_failed("Could not start", "cannot open the link holder's pipe", 0);
+            else start_failed("cannot open the link holder's pipe");
             say("pipe: %s", strerror(e));
             return EXIT_FAIL;
         }
         pid_t pid = fork();
         if (pid < 0) {
             int e = errno;
-            link->down();
-            start_failed("cannot start the link holder");
+            if (undo(&mine, link) != 0) status_failed("Could not start", "cannot start the link holder", 0);
+            else start_failed("cannot start the link holder");
             say("fork: %s", strerror(e));
             return EXIT_FAIL;
         }
@@ -720,9 +749,9 @@ static int cmd_up(const char *want, int restarting, int was) {
         if (holder == NOT_TAKEN) {
             /* no process can take the lock now, so nobody else can have reserved or released the link meanwhile */
             waitpid(pid, NULL, 0);
-            link->down();
             state_t cur;
-            if (state_read(&cur) != ST_NONE && same_holder(&cur, &starter)) start_failed("cannot lock the network state to hand the link over");
+            if (undo(&mine, link) != 0) status_failed("Could not start", "cannot lock the network state to hand the link over", 0);
+            else if (state_read(&cur) != ST_NONE && same_holder(&cur, &starter)) start_failed("cannot lock the network state to hand the link over");
             say("cannot lock the network state to hand the link over: it was taken down again");
             return EXIT_FAIL;
         }
@@ -733,14 +762,14 @@ static int cmd_up(const char *want, int restarting, int was) {
             waitpid(pid, NULL, 0);
             int k = state_read(&cur);
             if (k != ST_NONE && same_holder(&cur, &starter)) {
-                link->down();
-                if (k == ST_STARTING) start_failed("cannot identify the link holder");
+                if (undo(&mine, link) != 0) status_failed("Could not start", "cannot identify the link holder", 0);
+                else if (k == ST_STARTING) start_failed("cannot identify the link holder");
             }
             say("the link was taken down before it was handed over (a network down, or the log says why)");
             return EXIT_FAIL;
         }
         if (got != (ssize_t)sizeof holder) {
-            handoff_lost(pid, &starter, link);
+            handoff_lost(pid, &mine, link);
             say("the process that holds the link up did not start");
             return EXIT_FAIL;
         }
@@ -817,8 +846,12 @@ static int cmd_down(const state_t *want) {
     /* A holder removes the state once its teardown is done; one killed (here, or by a session stop) before it
      * left its interface configured: it is reset here, as after a holder that died. Nobody can have configured
      * it since: this down holds the lock. */
+    /* A holder that kept its record (the resolver could not be cleared) leaves what it owns in it. */
     state_t after;
-    if (k != ST_NONE && !(state_read(&after) != ST_NONE && same_holder(&after, &s))) s.ifname[0] = 0;
+    if (k != ST_NONE) {
+        if (state_read(&after) != ST_NONE && same_holder(&after, &s)) s = after;
+        else s.ifname[0] = 0;
+    }
     if (s.kind != ST_NONE && s.ifname[0]) {
         const net_link_t *l = link_named(s.link);
         /* dns_owned records that the holder set netd's resolver, not that it meant to: an intent it died
