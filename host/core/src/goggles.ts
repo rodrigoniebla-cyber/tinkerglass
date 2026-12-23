@@ -134,6 +134,18 @@ export class LinkDevice implements Device {
     if (b.length > READ_MAX) throw new Error(`${path} is larger than ${READ_MAX >> 20} MiB: not pulled`);
     return b;
   }
+  async pullStream(path: string, onChunk: (chunk: Uint8Array) => void | Promise<void>): Promise<void> {
+    let off = 0;
+    for (;;) {
+      const d = await this.g.link.readFile(path, off, FILE_CHUNK);
+      if (!d.exists) throw new Error(`no such file: ${path}`);
+      if (d.data.length) {
+        await onChunk(d.data);
+        off += d.data.length;
+      }
+      if (d.data.length < FILE_CHUNK) break;
+    }
+  }
   async reconnect(): Promise<void> {
     if (this.relink) this.g = await this.relink();
   }

@@ -432,8 +432,8 @@ static int toggle(tg_ui *ui, int x_end, int y, int on) {
 }
 
 static int selectable(const tg_ui_item *it) {
-    return it->kind != TG_ITEM_HEADER && it->kind != TG_ITEM_HERO && it->kind != TG_ITEM_LIVE &&
-           it->kind != TG_ITEM_ROW && it->kind != TG_ITEM_NOTE;
+    if (it->kind == TG_ITEM_HERO || it->kind == TG_ITEM_LIVE) return it->keys != NULL;
+    return it->kind != TG_ITEM_HEADER && it->kind != TG_ITEM_ROW && it->kind != TG_ITEM_NOTE && it->kind != TG_ITEM_METER;
 }
 
 /* the next selectable row in dir, wrapping around at the ends */
@@ -479,6 +479,8 @@ static void dot(tg_ui *ui, int x, int y, uint32_t c) { tg_ui_rect(ui, x, y, 20, 
 #define P_STRIP 52
 #define P_STRIP_GAP 14
 #define P_BAR 84
+#define P_METER 104
+#define P_METER_GAP 10
 
 #define C_RAIL        COLOR(RAIL)
 #define C_RAIL_ROW    COLOR(RAIL_ROW)
@@ -606,9 +608,10 @@ static void row_shell(tg_ui *ui, pb r, int focused, int danger) {
     }
 }
 
-static void draw_hero(tg_ui *ui, const tg_ui_item *it, pb r) {
-    tg_ui_rect(ui, r.x, r.y, r.w, r.h, 20, C_PANE_TILE);
-    edge(ui, r.x, r.y, r.w, r.h, 20, 1, 0x18ffffff, 0);
+static void draw_hero(tg_ui *ui, const tg_ui_item *it, pb r, int focused) {
+    tg_ui_rect(ui, r.x, r.y, r.w, r.h, 20, focused ? C_PANE_SEL : C_PANE_TILE);
+    if (focused) tg_ui_outline(ui, r.x, r.y, r.w, r.h, 20, 2, C_ACCENT);
+    else edge(ui, r.x, r.y, r.w, r.h, 20, 1, 0x18ffffff, 0);
     int lx = r.x + 22, rx = r.x + r.w - 20;
     tg_icon(ui, it->icon, lx, r.y + 7, 28, it->level, it->dot);
     lx += 40;
@@ -622,9 +625,9 @@ static void draw_hero(tg_ui *ui, const tg_ui_item *it, pb r) {
     if (it->detail) text_fit(ui, TG_FONT_SMALL, r.x + 22, r.y + r.h - 42, it->detail, r.w - 44, C_MUTED);
 }
 
-static void draw_reading(tg_ui *ui, const tg_ui_item *it, pb r) {
+static void draw_reading(tg_ui *ui, const tg_ui_item *it, pb r, int focused) {
     int slim = it->kind == TG_ITEM_ROW, size = slim ? 24 : 30;
-    if (!slim) row_shell(ui, r, 0, 0);
+    if (!slim) row_shell(ui, r, focused, 0);
     int lx = r.x + 22, rx = r.x + r.w - 20;
     tg_icon(ui, it->icon, lx, r.y + (r.h - size) / 2, size, it->level, it->dot);
     lx += size + 12;
@@ -639,6 +642,36 @@ static void draw_reading(tg_ui *ui, const tg_ui_item *it, pb r) {
     text_fit(ui, TG_FONT_SMALL, rx - vw, r.y + (r.h - 37) / 2 + 2, it->value, vw, C_MUTED);
     int font = slim ? TG_FONT_SMALL : TG_FONT_BODY;
     text_fit(ui, font, lx, r.y + (r.h - tg_ui_line_height(ui, font)) / 2 + 2, it->label, rx - vw - 16 - lx, C_TEXT);
+}
+
+/* the label and the value on one line, the detail under them, the bar at the foot */
+static void draw_meter(tg_ui *ui, const tg_ui_item *it, pb r) {
+    tg_ui_rect(ui, r.x, r.y, r.w, r.h, 18, C_PANE_TILE);
+    if (STYLED(BEVEL)) edge(ui, r.x, r.y, r.w, r.h, 18, 1, 0, 0);
+    int lh = tg_ui_line_height(ui, TG_FONT_STRONG), sh = tg_ui_line_height(ui, TG_FONT_SMALL), bh = 8;
+    int bar = it->max > it->min;
+    int th = lh + (it->detail || bar ? sh - 4 : 0) + (bar ? bh : 0), ty = r.y + (r.h - th) / 2 - (bar ? 4 : 0);
+    int lx = r.x + 18, rx = r.x + r.w - 20;
+    if (it->icon) {
+        tg_ui_rect(ui, lx, r.y + (r.h - 48) / 2, 48, 48, 14, C_PANE_CHIP);
+        tg_icon(ui, it->icon, lx + 10, r.y + (r.h - 28) / 2, 28, it->level, C_ACCENT);
+        lx += 48 + 16;
+    }
+    const char *label = it->label ? it->label : "";
+    int lw = tg_ui_text_width(ui, TG_FONT_SMALL, label), lmax = (rx - lx) / 2;
+    if (lw > lmax) lw = lmax;
+    text_fit(ui, TG_FONT_SMALL, lx, ty + (lh - sh) / 2 + 1, label, lw, C_MUTED);
+    int vw = it->value ? tg_ui_text_width(ui, TG_FONT_STRONG, it->value) : 0, vmax = rx - lx - lw - 14;
+    if (vw > vmax) vw = vmax;
+    if (vw > 0) text_fit(ui, TG_FONT_STRONG, rx - vw, ty, it->value, vw, C_TEXT);
+    if (it->detail) text_fit(ui, TG_FONT_SMALL, lx, ty + lh - 4, it->detail, rx - lx, C_MUTED);
+    if (bar) {
+        int w = rx - lx, by = ty + th - bh + 2;
+        int p = it->pos < it->min ? it->min : it->pos > it->max ? it->max : it->pos;
+        int fill = (int)(((int64_t)p - it->min) * w / ((int64_t)it->max - it->min));
+        tg_ui_rect(ui, lx, by, w, bh, bh / 2, C_OFF);
+        if (fill > 0) tg_ui_rect(ui, lx, by, fill < bh ? bh : fill, bh, bh / 2, it->dot ? it->dot : C_ACCENT);
+    }
 }
 
 static void draw_alert(tg_ui *ui, const tg_ui_item *it, pb r, int focused) {
@@ -690,7 +723,8 @@ static void pane_row(tg_ui *ui, const tg_ui_item *it, pb r, int focused) {
         text_fit(ui, TG_FONT_SMALL, r.x, r.y + (r.h - 37) / 2 + 1, it->label, r.w, C_MUTED);
         return;
     }
-    if (it->kind == TG_ITEM_LIVE || it->kind == TG_ITEM_ROW) { draw_reading(ui, it, r); return; }
+    if (it->kind == TG_ITEM_LIVE || it->kind == TG_ITEM_ROW) { draw_reading(ui, it, r, focused); return; }
+    if (it->kind == TG_ITEM_METER) { draw_meter(ui, it, r); return; }
     if (it->kind == TG_ITEM_ALERT) { draw_alert(ui, it, r, focused); return; }
     if (it->kind == TG_ITEM_LOG) { draw_log(ui, it, r, focused); return; }
     int lh = tg_ui_line_height(ui, TG_FONT_STRONG);
@@ -823,6 +857,7 @@ static int item_h(const tg_ui_item *it) {
     case TG_ITEM_NOTE: return P_NOTE;
     case TG_ITEM_LOG: return 46;
     case TG_ITEM_FILTER: return P_STRIP;
+    case TG_ITEM_METER: return P_METER;
     default: return P_ROW;
     }
 }
@@ -837,6 +872,7 @@ static int item_gap(const tg_ui_item *it) {
     case TG_ITEM_ROW: return P_SLIM_GAP;
     case TG_ITEM_ALERT: return P_ALERT_GAP;
     case TG_ITEM_NOTE: return P_SLIM_GAP;
+    case TG_ITEM_METER: return P_METER_GAP;
     default: return P_ROW_GAP;
     }
 }
@@ -846,6 +882,7 @@ static int strip_item(int kind) { return kind == TG_ITEM_FILTER; }
 static int next_row(const tg_ui_item *items, int n, int i) {
     int kind = items[i++].kind;
     if (kind == TG_ITEM_HERO) while (i < n && items[i].kind == kind) i++;
+    if (kind == TG_ITEM_METER && i < n && items[i].kind == kind) i++;   /* two side by side */
     if (strip_item(kind)) while (i < n && strip_item(items[i].kind)) i++;
     return i;
 }
@@ -876,6 +913,8 @@ static int rows_fit(const tg_ui_item *items, int n, int first, int height) {
 
 static const char *pane_keys(const tg_ui_item *it) {
     switch (it->kind) {
+    case TG_ITEM_HERO:
+    case TG_ITEM_LIVE: return it->keys;
     case TG_ITEM_SUBMENU: return "OK  open";
     case TG_ITEM_TOGGLE: return "OK  switch";
     case TG_ITEM_CHOICE: return "LEFT RIGHT  change";
@@ -1000,11 +1039,14 @@ static void pane_text(const tg_ui_screen *s) {
         fprintf(f, "item\t%d\t%s\t%s\t%s\t%s\t%08x\t%d\t%d%s\n", it->kind, TXT_OF(it->label), TXT_OF(it->value),
                 TXT_OF(it->detail), TXT_OF(it->tag), it->dot, it->icon, it->level,
                 s->focus && i == s->sel ? "\t*" : "");
+        if (it->keys) fprintf(f, "keys\t%s\n", it->keys);
     }
 #undef TXT_OF
     fclose(f);
 }
 #endif
+
+int tg_ui_pane_more(tg_ui *ui) { return ui->pane_more; }
 
 void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
     pb c = cbox(ui);
@@ -1047,14 +1089,19 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
     draw_head(ui, s, c, px, pw);
     ui->row_box_ok = 0;
     int n = rows - pin;
-    int sel = s->focus ? s->sel : -1;
+    int sel = s->focus && !s->scroll ? s->sel : -1;
     int target = sel >= n ? n - 1 : sel;
-    int first = first_visible(s->items, n, target, bottom - top);
+    int first = s->scroll ? 0 : first_visible(s->items, n, target, bottom - top);
+    for (int k = s->scroll && s->focus ? s->sel : 0; k > 0; k--) {
+        int next = first < n ? next_row(s->items, n, first) : n;
+        if (next >= n) break;
+        first = next;
+    }
     /* rows hidden below: a marker under the last row shown says how many, in room kept for it */
     int mark_h = tg_ui_line_height(ui, TG_FONT_SMALL) + 8;
     if (!rows_fit(s->items, n, first, bottom - top)) {
         bottom -= mark_h;
-        first = first_visible(s->items, n, target, bottom - top);
+        if (!s->scroll) first = first_visible(s->items, n, target, bottom - top);
     }
     int y = top, end = top, more = 0;
     for (int i = first; i < n;) {
@@ -1066,10 +1113,19 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
             int tw = (pw - P_HERO_GAP * (k - 1)) / k;
             for (int j = 0; j < k; j++) {
                 pb r = { px + j * (tw + P_HERO_GAP), y, tw, h };
-                draw_hero(ui, &s->items[i + j], r);
+                draw_hero(ui, &s->items[i + j], r, i + j == sel);
             }
             end = y + h;
             y += h + item_gap(it);
+            i += k;
+            continue;
+        }
+        if (it->kind == TG_ITEM_METER) {
+            if (y + P_METER > bottom) { more = n - i; break; }
+            int tw = (pw - P_METER_GAP * (k - 1)) / k;
+            for (int j = 0; j < k; j++) draw_meter(ui, &s->items[i + j], (pb){ px + j * (tw + P_METER_GAP), y, tw, P_METER });
+            end = y + P_METER;
+            y = end + P_METER_GAP;
             i += k;
             continue;
         }
@@ -1094,6 +1150,7 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
         y += h + item_gap(it);
         i++;
     }
+    ui->pane_more = more;
     if (more) {
         char m[32];
         snprintf(m, sizeof m, "···  %d more", more);
@@ -1116,8 +1173,10 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
     }
     char line[400];
     if (s->focus == 0) {
-        int enter = tg_ui_move(s->items, s->n, 0, 0) >= 0;
+        int enter = s->scroll ? more > 0 : tg_ui_move(s->items, s->n, 0, 0) >= 0;
         snprintf(line, sizeof line, "UP DOWN  categories   ·   %sBACK  close", enter ? "OK  open   ·   " : "");
+    } else if (s->scroll) {
+        snprintf(line, sizeof line, "UP DOWN  scroll%s%s", s->hint && *s->hint ? "   ·   " : "", s->hint ? s->hint : "");
     } else {
         const char *k = sel >= 0 && sel < s->n ? pane_keys(&s->items[sel]) : NULL;
         if (k && s->hint && *s->hint) snprintf(line, sizeof line, "%s   ·   %s", k, s->hint);

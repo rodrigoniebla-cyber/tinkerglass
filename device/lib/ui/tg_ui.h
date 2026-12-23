@@ -106,24 +106,28 @@ enum tg_ui_item_kind {
     TG_ITEM_HEADER,
     TG_ITEM_PICKER,
     TG_ITEM_HERO,         /* a compact live card: consecutive heroes share the row */
-    TG_ITEM_LIVE,         /* one line of a status list: icon, label, reading; not selectable */
+    TG_ITEM_LIVE,         /* one line of a status list: icon, label, reading */
     TG_ITEM_ROW,          /* a slim reading: icon, label, value, tag; not selectable */
     TG_ITEM_ALERT,        /* a slim selectable line: level chip, text, time, an open chevron */
     TG_ITEM_NOTE,         /* a slim non-selectable line of text */
     TG_ITEM_FILTER,       /* a pill in the pane's filter strip; label is the current choice */
     TG_ITEM_BAR,          /* the apply bar, pinned under the pane's content */
     TG_ITEM_LOG,          /* label is the text, value the time, level the severity */
+    TG_ITEM_METER,        /* a read-only reading tile: icon, label, value, detail; a usage bar of pos within
+                           * min..max when max > min, filled in `dot` (0: the accent); two in a row stand
+                           * side by side; not selectable */
 };
 typedef struct {
     const char *label;
     const char *detail;   /* second line or NULL */
     const char *value;
     int kind;
-    int pos, min, max;    /* slider only: the bar shows pos within min..max */
+    int pos, min, max;    /* slider and meter: the bar shows pos within min..max */
     int icon, level;      /* status glyph and signal strength; log severity on a log row */
     uint32_t dot;
     int danger;
     const char *tag;      /* a small chip beside the label ("live", "1 watching") or NULL */
+    const char *keys;     /* hero and live only: the key hint ("OK  switch"), which makes it selectable; NULL: read-only */
 } tg_ui_item;
 
 #define TG_UI_DOT_GREY  0xff6b7b7eu
@@ -153,7 +157,7 @@ typedef struct {
     const char *title;
     const char *note;     /* transient result, e.g. "Applied" */
     int note_failed;      /* draws the note red (e.g. "Not applied") */
-    const char *status;   /* Home uptime and storage */
+    const char *status;   /* small text right of the title, or NULL */
 } tg_ui_head;
 
 typedef struct {
@@ -169,11 +173,15 @@ typedef struct {
     int pinned;           /* the last `pinned` items (before a trailing bar): read-only rows held at the pane's foot,
                            * above the bar, while the rows above them scroll; they scroll too if they need over half */
     const char *hint;     /* after the key hint, e.g. "BACK  close" */
+    int scroll;           /* read-only content that scrolls: `sel` is how many rows are above the first shown (0
+                           * while the rail has the keys) and no row is highlighted; the rail offers OK while rows are hidden below */
 } tg_ui_screen;
 
 /* Draw a screen: a rail of categories and the live content of the focused one. Clears the
  * canvas and draws the card. */
 void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s);
+/* The rows of the last tg_ui_pane hidden below what it showed (its "··· N more"); 0 when the rest fit. */
+int tg_ui_pane_more(tg_ui *ui);
 /* A list under the selected row of the last tg_ui_pane; returns the chosen index, -1 on Back, -2 on exit. */
 int tg_ui_dropdown(tg_ui *ui, const char *title, const char *const *options, int n, int current);
 /* A modal with all of `text`, wrapped, under `title`; Up and Down scroll, OK or Back closes it. `level` colours the

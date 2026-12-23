@@ -5,9 +5,9 @@
 #define TG_NAME "tinkerglass"
 #define TG_PLATFORM "zv902"
 #define TG_SDK_MAJOR 1
-#define TG_SDK_MINOR 6
+#define TG_SDK_MINOR 7
 #define TG_SDK_PATCH 0
-#define TG_SDK_VERSION "1.6.0"
+#define TG_SDK_VERSION "1.7.0"
 #define TG_INDEX_FORMAT 1
 
 #define TG_PATH_VENDOR_MOUNT "/vendor"
@@ -18,6 +18,7 @@
 #define TG_PATH_BOOTMODE "/sys/devices/platform/soc/soc:bootmode/bootmode"
 #define TG_PATH_AGING_STATE "/data/dji/amt/state"
 #define TG_PATH_BLACKBOX_LOG "/blackbox/system/system.log"
+#define TG_PATH_SOC_MONITOR "/sys/devices/platform/soc/f8100000.apb/f8046000.omc"
 #define TG_PATH_DATA_ROOT "/data/tinkerglass"
 #define TG_PATH_CONFIG "/data/tinkerglass/config"
 #define TG_PATH_DATA "/data/tinkerglass/data"

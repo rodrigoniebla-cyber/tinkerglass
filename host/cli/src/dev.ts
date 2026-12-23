@@ -25,10 +25,11 @@ dev.command("build").description("regenerate generated code, compile runtime, co
 dev.command("pack").description("build a standalone mod release from an external directory and optional prebuilt panel: one archive for each goggles model in the mod's platforms, or for --platform only")
   .requiredOption("--dir <dir>", "the mod checkout")
   .option("--panel <dir>", "the built panel directory")
+  .option("--assets <dir>", "files generated for the mod's assets/, in addition to the committed ones")
   .addOption(new Option("--platform <id>", "only this platform").env("TG_PLATFORM"))
-  .action(act<{ dir: string; panel?: string; platform?: string }>(async ({ opts, out, json }) => {
+  .action(act<{ dir: string; panel?: string; assets?: string; platform?: string }>(async ({ opts, out, json }) => {
     const platform = opts.platform || undefined;
-    const result = await packMod(ROOT, opts.dir, opts.panel, json ? undefined : (s) => out(s), platform);
+    const result = await packMod(ROOT, opts.dir, opts.panel, json ? undefined : (s) => out(s), platform, opts.assets);
     for (const warning of result.warnings) if (!json) out(`warning: ${warning}`);
     out(result.zips.join("\n"), { ok: true, ...result });
   }));

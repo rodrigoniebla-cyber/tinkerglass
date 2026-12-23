@@ -35,10 +35,10 @@ import { defaultSelection, downgradeFor, platformDowngradeFor, platformUpdateFor
 import { isRunning, sessionView, waitHealthy } from "#core/session.ts";
 import { collectReport } from "#core/report.ts";
 import { reportEnvironment } from "#core/report-environment.ts";
-import { blackboxLinkOn, enableAdb, UsbClaimError } from "#core/usb.ts";
+import { blackboxLinkOn, enableAdb, NoDeviceChosenError, UnknownDeviceError, UsbClaimError, type UnknownDevice } from "#core/usb.ts";
 import { makeBlackboxServiceRunner } from "#core/blackbox.ts";
 import { connection } from "./connection.svelte.ts";
-import { keptLog, keepLog } from "./keptlog.ts";
+import { keptLog, keepLog, LINES, maskDeviceLabel, stamped } from "./keptlog.ts";
 import { linkCanTakeOver } from "./transport.ts";
 import { timeline, type Timeline } from "./progress.ts";
 import { BUNDLES, PREVIEW_PR, SOURCE } from "./site.ts";
@@ -107,6 +107,8 @@ class App {
   linkBusy = $state<string | null>(null);
   /** the session is ending because this page asked (stop, pause): the link will not answer */
   private ended = false;
+  /** the browser's device list was closed without a choice: a hint, not an error */
+  noneChosen = $state(false);
   busy = $state<string | null>(null);
   /** the mod that was saved last: its card shows "Saved" in place of "Auto-saves" for a moment
    *  (the pill keeps its width, so nothing moves) */
@@ -134,6 +136,10 @@ class App {
   lost = $state(false);
   /** pending firmware question: the flow waits for the user's answer */
   fwQuestion = $state<{ fw: FirmwareInfo; when: "connect" | "install"; answer: (ok: boolean) => void } | null>(null);
+  /** the /app page is open: the only page that shows the device question (Connect is only there) */
+  appOpen = false;
+  /** pending question about a device the handshake did not identify */
+  deviceQuestion = $state<{ id: UnknownDevice; device: USBDevice; answer: (ok: boolean) => void } | null>(null);
   /** the user said yes to this untested firmware (asked once per connection) */
   fwAccepted = $state(false);
   /** pending risk question: the flow waits for the user's answer */
@@ -156,12 +162,12 @@ class App {
   }
 
   /** the page's own log, kept across a reload of the page (sessionStorage, bounded) */
-  log = (s: string) => { this.lines = [...this.lines.slice(-400), s]; keepLog(this.lines); };
+  log = (s: string) => { this.lines = [...this.lines.slice(1 - LINES), stamped(s)]; keepLog(this.lines); };
 
   /** What the browser did (USB, ADB, check steps) for the report. The report must stay free of
    *  serial numbers, so the device label of the "connected" line is masked; the Logs tab shows
    *  `lines` (the label included). */
-  get hostLog(): string[] { return this.lines.map((l) => l.replace(/^connected \(USB .*\)$/, "connected (goggles)")); }
+  get hostLog(): string[] { return this.lines.map(maskDeviceLabel); }
 
   get healthy() { return isHealthy(this.status); }
   /** running for display: healthy, or the early report says so */
@@ -321,10 +327,13 @@ class App {
    *  end up in `error`. Nested calls keep the outer label. */
   private async guard(label: string, fn: () => Promise<void>) {
     const outer = this.busy;
-    if (!outer) { this.error = null; this.claimError = null; }
+    if (!outer) { this.error = null; this.claimError = null; this.noneChosen = false; }
     this.busy = label;
     try { await (outer ? fn() : holdBusyLock(fn)); } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
+      if (e instanceof NoDeviceChosenError) { this.noneChosen = true; this.log(msg); return; }
+      // disconnect() answered the device question: the refusal is the user's own, not an error
+      if (e instanceof UnknownDeviceError && this.disconnected) { this.log(msg); return; }
       if (e instanceof UsbClaimError) this.claimError = e.reason ?? "";
       else this.error = msg;   // also a nested step (a setting saved while a final check runs)
       this.log(`error: ${msg}`);
@@ -618,6 +627,7 @@ class App {
           allowScan: this.devMode && stored("tg.scan", false),
           confirmEnable: () => this.acceptRisks(),
           confirmFirmware: async (fw) => fw.status === "supported" || await this.askFirmware(fw, "connect"),
+          confirmUnknownDevice: (id, d) => this.askUnknownDevice(id, d),
         });
         this.setFw(r.alreadyEnabled ? null : r.firmware);
         // the goggles picked just now may be in the tinkerglass mode
@@ -704,6 +714,8 @@ class App {
     this.riskQuestion?.answer(ok);
   }
 
+  confirmRisks = (): Promise<boolean> => this.acceptRisks();
+
   private askFirmware(fw: FirmwareInfo, when: "connect" | "install"): Promise<boolean> {
     return new Promise((resolve) => {
       this.fwQuestion = { fw, when, answer: (ok) => { this.fwQuestion = null; if (ok) this.fwAccepted = true; resolve(ok); } };
@@ -712,6 +724,19 @@ class App {
 
   answerFirmware(ok: boolean) {
     this.fwQuestion?.answer(ok);
+  }
+
+  private async askUnknownDevice(id: UnknownDevice, device: USBDevice): Promise<boolean> {
+    // left /app during the handshake (nothing would show the question), or unplugged before the
+    // question was there for usbGone to answer: refused, as "Stop here"
+    if (!this.appOpen || !(await navigator.usb.getDevices()).includes(device)) return false;
+    return new Promise((resolve) => {
+      this.deviceQuestion = { id, device, answer: (ok) => { this.deviceQuestion = null; resolve(ok); } };
+    });
+  }
+
+  answerDevice(ok: boolean) {
+    this.deviceQuestion?.answer(ok);
   }
 
   private async afterConnect() {
@@ -833,6 +858,9 @@ class App {
   /** WebUSB's disconnect: the goggles were unplugged (or their port reset). Not while an
    *  operation runs: a USB-mode switch and an install drop the transport by design. */
   private usbGone(d: USBDevice) {
+    // the device asked about is gone: "Continue anyway" could only fail on it (before the busy check:
+    // the connect waiting on the answer is what holds busy)
+    if (d === this.deviceQuestion?.device) this.deviceQuestion.answer(false);
     const same = !!this.usb && (d === this.usb || (d.vendorId === this.usb.vendorId && d.productId === this.usb.productId
       && (!d.serialNumber || !this.usb.serialNumber || d.serialNumber === this.usb.serialNumber)));
     if (this.busy || !same) return;
@@ -1307,7 +1335,7 @@ class App {
     };
     const g = this.g && !this.g.link.lost ? this.g : null;
     if (g) return JSON.stringify(await collectReport(g, base), null, 2);
-    return JSON.stringify({ report: 1, created: new Date().toISOString(), ...base, selinux: "unknown", logs: {} }, null, 2);
+    return JSON.stringify({ report: 2, created: new Date().toISOString(), ...base, selinux: "unknown", logs: {} }, null, 2);
   };
 
   /** Run a step on ADB and return to the USB control link afterwards (used by tests). */
@@ -1326,6 +1354,7 @@ class App {
    *  afterwards. A PC Display stream from this page ends with the connection. */
   disconnect = async () => {
     this.disconnected = true;
+    this.deviceQuestion?.answer(false);   // as "Stop here": the connect waiting on it ends
     this.linkBusy = null;
     clearInterval(this.healthTimer);
     this.healthTimer = undefined;

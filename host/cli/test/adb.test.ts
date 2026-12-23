@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { device } from "../../core/src/contract.ts";
 import { readyLine, socketPipe } from "../src/adb.ts";
+import { frame } from "../../core/src/duml.ts";
 import { main } from "../src/cli.ts";
 
 test("tg adb --serial opens only the matching DJI USB device, never a fallback", async () => {
@@ -61,4 +62,42 @@ test("frames still on their way when the server's shell ends are read before the
     assert.equal(new TextDecoder().decode(await pipe.recv()), "last frames");
     await assert.rejects(pipe.recv(), /the goggles' server ended \(exit 1\)/);
   } finally { far.destroy(); sock.destroy(); server.close(); }
+});
+
+test("tg adb refuses an unrecognized device and names the flag; --yes does not stand in for it", async () => {
+  const reply = [...frame([0xbc, 0x2a, 0x14, 0x27, 0xc0, 0x00, 0x4f, ...new TextEncoder().encode('<dji><device id="wm170" formal="01.00.1600"/></dji>')])];
+  const fake = `globalThis.tgSent = [];
+  export class WebUSB {
+    async getDevices() {
+      let replies = [new Uint8Array(${JSON.stringify(reply)})];
+      return [{
+        vendorId: ${device.usb.vid}, serialNumber: "unknown-1", productName: "Goggles", configuration: { interfaces: [] },
+        async open() {}, async close() {}, async claimInterface() {}, async releaseInterface() {},
+        async transferIn() { if (!replies.length) throw Error("no data"); return { data: new DataView(replies.pop().buffer) }; },
+        async transferOut(ep, data) { globalThis.tgSent.push(data[9]); },
+      }];
+    }
+  }`;
+  const hook = registerHooks({ resolve(specifier, context, next) {
+    return specifier === "usb" ? { url: `data:text/javascript,${encodeURIComponent(fake)}`, shortCircuit: true }
+      : next(specifier, context);
+  } });
+  try {
+    // a fixed serial, so an ANDROID_SERIAL in the environment does not pick another device
+    const adb = async (...flags: string[]) => {
+      const said: string[] = [];
+      const code = await main(["adb", "--serial=unknown-1", ...flags], (text) => { said.push(text); });
+      return { code, said: said.at(-1) ?? "" };
+    };
+    const refused = await adb("--yes");
+    assert.equal(refused.code, 1);
+    assert.match(refused.said, /id "wm170".*--accept-unknown-device/);
+    const sent = (globalThis as unknown as { tgSent: number[] }).tgSent;
+    assert.ok(sent.length > 0 && sent.every((cmdSet) => cmdSet === 0), "only the handshake was sent");
+    const valued = await adb("--accept-unknown-device=false");
+    assert.equal(valued.code, 1);
+    assert.match(valued.said, /--accept-unknown-device takes no value/);
+  } finally {
+    hook.deregister();
+  }
 });

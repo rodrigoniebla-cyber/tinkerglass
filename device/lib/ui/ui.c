@@ -215,7 +215,7 @@ static int st_ready(tg_ui *ui) {
 }
 
 static const char *const ITEM_KIND[] = { "submenu", "toggle", "choice", "slider", "action", "header", "picker",
-                                         "hero", "live", "row", "alert", "note", "filter", "bar", "log" };
+                                         "hero", "live", "row", "alert", "note", "filter", "bar", "log", "meter" };
 
 void ui_state_pane(tg_ui *ui, const tg_ui_screen *s) {
     if (!st_ready(ui)) return;
@@ -228,7 +228,8 @@ void ui_state_pane(tg_ui *ui, const tg_ui_screen *s) {
     for (int i = 0; i < s->ntabs; i++)
         st_add(o, n, ST_CAP, "rail\t%d\t%s\t%s\n", i, st_field(a, s->tabs[i].label), st_field(b, s->tabs[i].value));
     st_add(o, n, ST_CAP, "title\t%s\nnote\t%s\t%d\nstatus\t%s\nhint\t%s\nsel\t%d\n", st_field(a, s->head.title),
-           st_field(b, s->head.note), s->head.note_failed, st_field(c, s->head.status), st_field(d, s->hint), s->sel);
+           st_field(b, s->head.note), s->head.note_failed, st_field(c, s->head.status), st_field(d, s->hint),
+           s->scroll ? -1 : s->sel);   /* a scrolling pane's sel counts the rows above, no selection */
     for (int i = 0; i < s->n; i++) {
         const tg_ui_item *it = &s->items[i];
         int k = it->kind >= 0 && it->kind < (int)(sizeof ITEM_KIND / sizeof ITEM_KIND[0]) ? it->kind : 0;

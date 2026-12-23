@@ -12,14 +12,17 @@ const { after, before, test } = linuxC;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const TMP = tmpDir("tg-canvas-");
 const BIN = join(TMP, "canvas");
+const PANE = join(TMP, "pane");
 
 before(() => {
-  execFileSync("cc", [
-    "-DTG_HOST", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-format-truncation", "-std=gnu11",
-    "-I", join(REPO, "device/sdk"), "-I", join(REPO, "device/runtime/common"), "-I", join(REPO, "device/lib/ui"),
-    "-o", BIN, join(REPO, "device/lib/ui/test/canvas_test.c"), join(REPO, "device/lib/ui/ui.c"),
-    join(REPO, "device/lib/ui/draw.c"), join(REPO, "device/runtime/common/tgc.c"), "-lm", "-lpthread",
-  ], { stdio: "inherit" });
+  for (const [bin, src] of [[BIN, "canvas_test.c"], [PANE, "pane_test.c"]]) {
+    execFileSync("cc", [
+      "-DTG_HOST", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-format-truncation", "-std=gnu11",
+      "-I", join(REPO, "device/sdk"), "-I", join(REPO, "device/runtime/common"), "-I", join(REPO, "device/lib/ui"),
+      "-o", bin, join(REPO, "device/lib/ui/test", src), join(REPO, "device/lib/ui/ui.c"),
+      join(REPO, "device/lib/ui/draw.c"), join(REPO, "device/runtime/common/tgc.c"), "-lm", "-lpthread",
+    ], { stdio: "inherit" });
+  }
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
@@ -41,4 +44,19 @@ test("no fonts: NULL", () => {
   const p = spawnSync(BIN, [], { env: { ...process.env, TG_ROOT: TMP, TG_UI_FONTS: join(TMP, "none") }, encoding: "utf8" });
   assert.equal(p.status, 1);
   assert.equal(p.stdout, "open failed\n");
+});
+
+test("scroll mode: sel is how many rows are above, none while the rail has the keys; the rest is counted", () => {
+  const root = join(TMP, "pane-root");
+  mkdirSync(join(root, "data/tinkerglass/run/display"), { recursive: true });
+  const p = spawnSync(PANE, [], { env: { ...process.env, TG_ROOT: root, TG_UI_FONTS: join(REPO, "device/lib/ui/font") }, encoding: "utf8" });
+  assert.equal(p.status, 0, p.stdout + p.stderr);
+  const m = /^rail=(\d+) ((?:\d+ ?)+) fits=(\d+)$/.exec(p.stdout.trim());
+  assert.ok(m, p.stdout);
+  const hidden = +m[1], bySel = m[2].trim().split(" ").map(Number);
+  assert.ok(hidden > 0 && hidden < 20 && hidden % 2 === 0, "twenty tiles in ten rows do not fit; the rail shows the top, whatever sel says");
+  assert.equal(bySel[0], hidden, "entered at the top: the same rows");
+  for (let k = 0; k < hidden / 2; k++) assert.equal(bySel[k + 1], bySel[k] - 2, "each step shows one row, two tiles, more at the foot");
+  assert.ok(bySel.slice(hidden / 2).every((n) => n === 0), "at the end, and past it, nothing is hidden");
+  assert.equal(+m[3], 0, "rows that fit hide nothing");
 });

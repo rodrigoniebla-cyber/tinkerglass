@@ -1,14 +1,15 @@
 // Device commands of `tg`. Each prints a short human answer, or with --json
 // one JSON object; exit code 0 means success.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { readBundle, requireBundleFor, sha256Hex, type Bundle } from "../../core/src/bundle.ts";
-import { detectPlatform, device, devPath, firmwareFromBuild, firmwareInfo, INTERACTIVE_SHELL, targetPlatform, type FirmwareInfo } from "../../core/src/contract.ts";
+import { detectPlatform, device, devPath, firmwareFromBuild, firmwareInfo, INTERACTIVE_SHELL, platformName, targetPlatform, type FirmwareInfo } from "../../core/src/contract.ts";
 import { shq, sleep, type Device } from "../../core/src/device.ts";
 import { fromLink, isHealthy, suspect, type TgdStatus } from "../../core/src/tgd.ts";
 import { connectAdb, serverOf, type Server } from "../../core/src/adblink.ts";
+import { TimelineWindow, type TimelineRow } from "./timeline.ts";
 import { LinkGoggles, LogJoin } from "../../core/src/goggles.ts";
 import { Code, Role, Topic, UsbAction } from "../../core/src/link.ts";
 import { bootStartText } from "../../core/src/bootstart.ts";
@@ -25,13 +26,15 @@ import { modSource, type ModSource } from "../../core/src/mod/source.ts";
 import { hiddenSettings, type Manifest } from "../../core/src/mod/manifest.ts";
 import { defaultSelection, fitsRamInstall } from "../../core/src/plan.ts";
 import { encodePng } from "../../core/src/png.ts";
+import { detectOtherMods } from "../../core/src/other-mods.ts";
+import { collectDiagnostics, formatDiagnosticsFilename, type DiagnosticsSink } from "../../core/src/diagnostics.ts";
 import { collectReport } from "../../core/src/report.ts";
 import { panelShot, screenshot, type Shot } from "../../core/src/screen.ts";
 import { sessionView } from "../../core/src/session.ts";
 import { adbAvailable, connectDevice, type AdbDevice } from "./adb.ts";
 import { build, buildVersion, discoverMods, findNdk, localBuildModDirs, ndkMissing, trackedBuildModDirs } from "./build.ts";
 import { Argument, Command, Option } from "commander";
-import { act, bundleOptions, oneOf, type BundleOpts, csv, dev, deviceOptions, type DeviceOpts, ghRepo, INSTALLED, int, mod, type Out, program, ROOT, type Run, serialOption } from "./registry.ts";
+import { act, bundleOptions, oneOf, type BundleOpts, csv, dev, deviceOptions, type DeviceOpts, ghRepo, INSTALLED, int, mod, type Out, packageVersion, program, ROOT, type Run, serialOption } from "./registry.ts";
 import { embeddedBundle } from "./packaged.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { ciBundle } from "./ci.ts";
@@ -71,16 +74,18 @@ const progress = (r: { json: boolean; out: Out }) =>
 /** Read once when the connection opened (connectDevice). */
 const deviceFirmware = (dev: Device): FirmwareInfo => (dev as AdbDevice).firmware;
 
-async function loadBundle(r: DevRun<BundleOpts & { experimental?: boolean }>, platform: string, includeLocalMods: boolean, namedLocalMods: boolean): Promise<Bundle> {
+async function loadBundle(r: DevRun<BundleOpts & { experimental?: boolean }>, platform: string, includeLocalMods: boolean, named: string[]): Promise<Bundle> {
   const { out, opts } = r;
   if (opts.bundle) return readBundle(new Uint8Array(readFileSync(opts.bundle)), "local");
   // nothing to build from: the bundle this package carries (local mods and `dev push` still need a checkout)
-  if (INSTALLED && !includeLocalMods && !namedLocalMods) return embeddedBundle(ROOT, platform);
+  if (INSTALLED && !includeLocalMods && !named.length) return embeddedBundle(ROOT, platform);
   // every built file only with --verbose; otherwise what changed in the tree and a summary
   const built = await build(ROOT, {
     platform,
     coreOnly: !includeLocalMods,
-    experimental: !!opts.experimental || namedLocalMods,
+    // named mods (alpha ones too) and what they require; the rest of the tree is not installed
+    only: includeLocalMods && named.length ? named : undefined,
+    experimental: !!opts.experimental,
     log: r.json ? undefined : (s) => { if (opts.verbose || s.startsWith("updated ")) out(s); },
   });
   for (const w of built.warnings) out(`warning: ${w}`);
@@ -379,28 +384,28 @@ async function sinceMs(g: LinkGoggles, v: string | undefined, now: number): Prom
 }
 
 /** One timeline: tinkerglass's log (wall time), the bridge's log (ms since boot) and the kernel
- *  log (s since boot), all in wall time, sorted. */
-async function timeline(dev: Device, g: LinkGoggles, lines: number): Promise<{ t: number; line: string }[]> {
+ *  log (s since boot), all in wall time, each in its own order (TimelineWindow sorts them). */
+async function timeline(dev: Device, g: LinkGoggles, lines: number): Promise<TimelineRow[]> {
   const [first, up] = (await dev.sh("date +%s%3N; cat /proc/uptime 2>/dev/null")).out.trim().split("\n");
   const now = Number(first), boot = now - parseFloat(up) * 1000;
   // a line whose number is no time (or out of Date's range) must not end the whole command
   const iso = (t: number) => { const d = new Date(t); return Number.isNaN(d.getTime()) ? "????-??-??T??:??:??.???Z" : d.toISOString(); };
-  const out: { t: number; line: string }[] = [];
-  const note = (what: string) => { const t = Number.isFinite(now) ? now : Date.now(); out.push({ t, line: `${iso(t)} (tg) ${what}` }); };
+  const out: TimelineRow[] = [];
+  const note = (what: string) => { const t = Number.isFinite(now) ? now : Date.now(); out.push({ t, source: "tg", raw: what, line: `${iso(t)} (tg) ${what}` }); };
   for (const l of (await g.log(lines)).split("\n")) {
     const t = Date.parse(l.slice(0, 24));
-    if (l && !Number.isNaN(t)) out.push({ t, line: l });
+    if (l && !Number.isNaN(t)) out.push({ t, source: "tgd", raw: l, line: l });
   }
   // without a clock or an uptime the bridge and kernel lines can't be placed: leave them out
   if (!Number.isFinite(boot)) {
     note("bridge and kernel lines left out: the goggles' uptime is not readable");
-    return out.sort((x, y) => x.t - y.t);
+    return out;
   }
   for (const [mod, tag] of [["pcdisplay", "bridge"], ["screencast", "screencast"]]) {
     const bridge = await dev.sh(`tail -n ${lines} ${shq(devPath("run", `${mod}/bridge.log`))} 2>/dev/null`);
     for (const l of bridge.out.split("\n")) {
       const m = /^(\d+) (.*)$/.exec(l);
-      if (m) { const t = boot + Number(m[1]); out.push({ t, line: `${iso(t)} B ${tag} ${m[2]}` }); }
+      if (m) { const t = boot + Number(m[1]); out.push({ t, source: tag, raw: l, line: `${iso(t)} B ${tag} ${m[2]}` }); }
     }
   }
   // periodic chatter of the radio, the DSPs, the clock and /blackbox, at every few seconds
@@ -410,10 +415,10 @@ async function timeline(dev: Device, g: LinkGoggles, lines: number): Promise<{ t
   const k = (await dev.sh(`dmesg 2>&1 | grep -Ev '${noise}' | tail -n ${lines}`)).out;
   for (const l of k.split("\n")) {
     const m = /^\[\s*(\d+\.\d+)\]\s*(.*)$/.exec(l);
-    if (m) { const t = boot + parseFloat(m[1]) * 1000; out.push({ t, line: `${iso(t)} K ${m[2]}` }); }
+    if (m) { const t = boot + parseFloat(m[1]) * 1000; out.push({ t, source: "kernel", raw: l, line: `${iso(t)} K ${m[2]}` }); }
     else if (l.startsWith("dmesg:")) note(`kernel log: ${l.slice(6).trim()}`);
   }
-  return out.sort((x, y) => x.t - y.t);
+  return out;
 }
 
 readingOptions(program.command("logs").description("the goggles' tinkerglass log; --all: one timeline with the PC Display and Screen Cast bridge (B) and kernel (K) logs, in wall time"))
@@ -448,9 +453,17 @@ readingOptions(program.command("logs").description("the goggles' tinkerglass log
       const keep = (l: string) => !!l && (!mod || l.includes(` ${mod}[`)) && (!grep || grep.test(l)) &&
         (since === null || Date.parse(l.slice(0, 24)) >= since);
       if (opts.all) {
-        const all = (await timeline(g.device(reconnect), g, lines)).map((x) => x.line).filter(keep);
+        const poll = 200;
+        const window = new TimelineWindow();
+        const read = (size: number) => timeline(g.device(reconnect), g, size);
+        const initial = await read(opts.follow ? Math.max(lines, poll) : lines);
+        const all = window.push(initial, lines).filter(keep);
         out(all.join("\n"), { ok: true, lines: all });
-        return 0;
+        if (!opts.follow) return 0;
+        for (;;) {
+          await sleep(2000);
+          for (const line of window.push(await read(poll))) if (keep(line)) out(line, { line });
+        }
       }
       const filter = (t: string) => t.split("\n").filter(keep);
       const follow = !!opts.follow;
@@ -497,7 +510,7 @@ async function installCmd(r: Run<InstallOpts>, target: "vendor" | "ram"): Promis
   const cur = await g.status();
   const fw = fwOf(cur), backend = backendOf(fw);
   if (target === "ram") requirePart(fw, "ram", "a temporary install");
-  const bundle = await loadBundle(r, fw.platform, hasLocalMods, localNames.length > 0);
+  const bundle = await loadBundle(r, fw.platform, hasLocalMods, localNames);
   if (fw.status !== "supported") out(`warning: firmware ${fw.version ?? "unknown"} is ${fw.status}${fw.latest ? `; only ${fw.latest} is supported` : ` on ${fw.platform}`}`);
   const readInstalled = () => readInstalledMods(g);
   const installedSnapshot = await readInstalled();
@@ -922,6 +935,20 @@ readingOptions(program.command("doctor").description("read-only check of this ma
           if (s) add("directories", !s.tree, s.tree ?? "all present, modes and labels as in the contract");
         }
         if (t) add("stock UI service", t.stock_ui === "running" || t.session.running, `init.svc.dji_glasses=${t.stock_ui || "?"}${t.session.running ? " (session running)" : ""}`);
+        await detectOtherMods(g.device()).then((m) => {
+          const unread = m.unreadable.length ? `; unreadable: ${m.unreadable.join(", ")}` : "";
+          if (m.blocking.length > 0) {
+            const detail = m.blocking.map((f) => `${f.mod}:${f.path}`).join(", ");
+            add("other mods", false, `blocking: ${detail}${unread}`);
+          } else if (m.warnings.length > 0) {
+            const detail = m.warnings.map((f) => `${f.mod}:${f.path}`).join(", ");
+            add("other mods", true, `none blocking; warnings: ${detail}${unread}`);
+          } else if (m.unreadable.length > 0) {
+            add("other mods", true, `none found (unreadable: ${m.unreadable.join(", ")})`);
+          } else {
+            add("other mods", true, "none found");
+          }
+        }, (e: Error) => add("other mods", false, e.message));
       } finally {
         await g.link.close().catch(() => {});
       }
@@ -929,6 +956,72 @@ readingOptions(program.command("doctor").description("read-only check of this ma
     out(checks.map((c) => `${c.ok ? "ok  " : "WARN"} ${c.name.padEnd(18)} ${c.detail}`).join("\n"), { ok: checks.every((c) => c.ok), checks });
     return 0;
   })));
+
+program.command("diagnostics").description("read-only scan over plain ADB: collects broad system info, directory listings, tinkerglass logs/state/configs, crash dumps, and /blackbox logs, and checks for other mods or leftover shims")
+  .addOption(serialOption())
+  .option("--out <file>", "output archive path (default: tinkerglass-diagnostics-<timestamp>.zip)")
+  .option("--full-blackbox", "include the entire /blackbox partition (all flight* and flight_record directories; several GB)")
+  .action(act<{ serial?: string; out?: string; fullBlackbox?: boolean }>(async (r) => {
+    const dev = await connectDevice(r.opts.serial);
+    const outPath = r.opts.out ?? formatDiagnosticsFilename();
+    const ws = createWriteStream(outPath);
+    let streamErr: Error | null = null;
+    ws.on("error", (e) => { streamErr ??= e; });
+    const sink: DiagnosticsSink = {
+      write: (chunk) => new Promise<void>((resolve, reject) => {
+        if (streamErr) { reject(streamErr); return; }
+        if (ws.write(chunk)) {
+          if (streamErr) reject(streamErr);
+          else resolve();
+          return;
+        }
+        const onDrain = () => { ws.off("error", onErr); if (streamErr) reject(streamErr); else resolve(); };
+        const onErr = (e: Error) => { ws.off("drain", onDrain); reject(streamErr ?? e); };
+        ws.once("drain", onDrain);
+        ws.once("error", onErr);
+      }),
+      close: () => new Promise<void>((resolve, reject) => {
+        if (streamErr) { reject(streamErr); return; }
+        const onFinish = () => { ws.off("error", onErr); if (streamErr) reject(streamErr); else resolve(); };
+        const onErr = (e: Error) => { ws.off("finish", onFinish); reject(streamErr ?? e); };
+        ws.once("finish", onFinish);
+        ws.once("error", onErr);
+        ws.end();
+      }),
+    };
+    let res;
+    try {
+      res = await collectDiagnostics(dev, {
+        client: `tg ${packageVersion()}`,
+        platform: process.platform,
+        fullBlackbox: !!r.opts.fullBlackbox,
+        sink,
+        onProgress: (p) => { if (p.detail && p.step !== "blackbox") progress(r)(p.detail); },
+      });
+    } catch (e) {
+      await new Promise<void>((resolve) => {
+        if (ws.closed) { resolve(); return; }
+        ws.once("close", () => resolve());
+        ws.destroy();
+      });
+      rmSync(outPath, { force: true });
+      throw e;
+    }
+    const { device: d, tinkerglass: tg, otherMods: om, collected, skipped } = res.summary;
+    const kb = Math.round(res.archiveBytes / 1024);
+    const lines = [
+      `device:      ${d.platform ?? "unknown"} fw ${d.firmware ?? "unknown"} (${d.selinux})`,
+      `tinkerglass: ${tg.installed ? `${tg.layout}${tg.version ? ` ${tg.version}` : ""}` : "not installed"}; boot trigger: ${tg.bootTrigger}`,
+      `other mods:  ${om.blocking.length ? `${om.blocking.length} blocking` : "none blocking"}${om.warnings.length ? `, ${om.warnings.length} warning(s)` : ""}`,
+    ];
+    for (const f of om.blocking) lines.push(`  BLOCKING [${f.mod}] ${f.path} (${f.kind}): ${f.detail}`);
+    for (const f of om.warnings) lines.push(`  warning  [${f.mod}] ${f.path} (${f.kind}): ${f.detail}`);
+    if (tg.vendorPaths.length) lines.push("remove:      tg uninstall [--purge] removes tinkerglass (keep the archive: its state and crash records go too)");
+    lines.push(`archive:     ${outPath} (${collected.length} files, ${kb} KB${skipped.length ? `, ${skipped.length} skipped` : ""})`);
+    lines.push("note:        archive may contain serial numbers, configs (including Wi-Fi passwords) and logs — share only privately with developers");
+    r.out(lines.join("\n"), { ok: true, file: outPath, bytes: res.archiveBytes, summary: res.summary });
+    return 0;
+  }));
 
 networkOptions(readingOptions(program.command("network").description("show or change the Network mod's hotspot or join settings; passwords show only with --show-psk. the More → tinkerglass → Mods → Network switch turns the link on and off; More → tinkerglass → Mods → Screen Cast streams over it while it is up (tg screencast --discover)")))
   .option("--show-psk", "show the passwords")
@@ -1001,7 +1094,8 @@ program.command("adb").description("enable root ADB over USB (DUML)")
   .addOption(serialOption())
   .option("--scan", "also try unknown cmd_ids (risky)")
   .option("--yes", "go on with unsupported firmware")
-  .action(act<{ serial?: string; scan?: boolean; yes?: boolean }>(async (r) => {
+  .option("--accept-unknown-device", "go on although the device is not recognized as supported goggles")
+  .action(act<{ serial?: string; scan?: boolean; yes?: boolean; acceptUnknownDevice?: boolean }>(async (r) => {
     const { opts, out } = r;
     const ser = opts.serial;
     let usbMod: UsbModule;
@@ -1010,7 +1104,7 @@ program.command("adb").description("enable root ADB over USB (DUML)")
     } catch {
       throw new Error("the 'usb' package is not installed (pnpm install; it needs libusb on Linux)");
     }
-    const { enableAdb } = await import("../../core/src/usb.ts");
+    const { enableAdb, UnknownDeviceError } = await import("../../core/src/usb.ts");
     const usb = new usbMod.WebUSB({ allowAllDevices: true });
     const d = pickGoggles(await usb.getDevices(), ser);
     if (!d) throw new Error(unopenedReason(usbMod));
@@ -1023,6 +1117,10 @@ program.command("adb").description("enable root ADB over USB (DUML)")
         out(`firmware ${fw.version ?? "unknown"} is not supported${fw.latest ? ` (latest supported: ${fw.latest})` : ` on ${fw.platform}`}`);
         return !!opts.yes;
       },
+      confirmUnknownDevice: async () => !!opts.acceptUnknownDevice,
+    }).catch((e: unknown) => {
+      if (e instanceof UnknownDeviceError) throw new Error(`${e.message}. Check which device is connected; --accept-unknown-device goes on as if it were ${platformName(e.id.assumedPlatform)}`);
+      throw e;
     });
     // wait until the goggles are back in ADB mode
     let up = false, last: Error | null = null;

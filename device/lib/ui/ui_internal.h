@@ -59,6 +59,7 @@ struct tg_ui {
     int dump_n;                      /* host builds */
     int row_box[4];                  /* the selected row of the last tg_ui_pane */
     int row_box_ok;
+    int pane_more;                   /* tg_ui_pane_more */
     /* what is on screen as text, for host tools (contract files.ui_state, docs/dev.md "Driving the UI") */
     char *st_view, *st_modal, *st_last, *st_out;
     size_t st_view_n, st_modal_n, st_last_n;

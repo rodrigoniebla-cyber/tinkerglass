@@ -6,6 +6,11 @@ Newest first.
 
 ## Unreleased
 
+### Console
+
+- Home's cards and rows can be selected: OK flips the mod's first switch or, without one,
+  starts its first visible menu entry. Mods declare nothing new; one without an entry stays read-only.
+
 ### Tooling
 
 - `tg dev check`: static N3 (and G3) compatibility checker for mods — manifest platform/SDK
@@ -13,6 +18,8 @@ Newest first.
   data-tree exec, USB mode, G3 symbols) and built ELF artifacts (architecture, dependencies,
   preload exports, embedded SDK), with `--json`, `--strict`, `--list-rules` and a reusable
   `COMPAT_RULES` API ([docs/mods.md](docs/mods.md)).
+- `tg dev push <mod...>` builds only the mods it names and what they require, so its size warning is
+  about what it installs.
 
 ### Goggles N3
 
@@ -60,6 +67,11 @@ Newest first.
 - `tg dev pack` and the mod release workflow build one archive for each goggles model a mod supports, and each
   archive names its model only, so a mod built for the Goggles 3 is never offered on the N3. `tg mod` and the app
   take the one for the connected goggles.
+- Connecting a DJI device that is not recognized as Goggles 3 or Goggles N3 no longer silently sends it the
+  Goggles 3 command for enabling ADB: the app asks first, and `tg adb` refuses without
+  `--accept-unknown-device`. Recognized goggles connect as before.
+- Closing the browser's device list without choosing shows a hint instead of an error, and a chosen device
+  that does not answer as goggles do is no longer assumed to be the goggles.
 - Per-platform firmware matrix and contract values; `tg dev build --platform=<id>` selects the target
   platform, and mod image units may set `cflags` and `ldflags`.
 
@@ -79,6 +91,8 @@ Newest first.
 
 ### Changed
 
+- The support report lists each log of the goggles as one string per line, and the app's own log has the
+  time of every line. The report format is now 2.
 - `tg config` checks each value against the installed version's settings schema and refuses the
   whole change for an unknown key or a value the schema does not allow; before, the goggles stored
   the default, or the nearest value in range, in its place (still so when the goggles' settings file
@@ -109,6 +123,16 @@ Newest first.
   row is selected on the Goggles N3 main sidebar.
 - `tg_ui_open`, `tg_ui_open_popup` and `tg_ui_open_popup_at` load the shared palette when they open,
   so the OSD of the analog and Doom mods follows the theme, not only the console.
+
+### SDK 1.7.0
+
+- `TG_ITEM_METER` in [tg_ui.h](device/lib/ui/tg_ui.h): a read-only reading tile (icon, label, value,
+  detail) with an optional usage bar (`pos` within `min..max`, filled in `dot`); two in a row stand side by side. Icons
+  `TG_ICON_INFO`, `TG_ICON_CLOCK`, `TG_ICON_STORAGE`, `TG_ICON_TAG`, `TG_ICON_CPU` and
+  `TG_ICON_MEMORY`, `TG_ICON_THERMOMETER`, `TG_ICON_BATTERY` and `TG_ICON_FAN`.
+- `tg_ui_screen.scroll` and `tg_ui_pane_more`: read-only content that scrolls instead of selecting
+  (`sel` is how many rows are above, no row is highlighted, the hint says UP DOWN scroll; the rail offers
+  OK while rows are hidden), and how many rows the last pane hid below.
 
 ### SDK 1.6.0
 
@@ -172,6 +196,21 @@ Newest first.
   any installed mod: a client shows settings, help, secrets and conditions, and any later field, from
   it. The install writes each mod's to `manifests/<id>.json`; a `mod.json` may be at most
   12 KiB as compact JSON (`limits.mod_manifest_max`).
+
+### tgd
+
+- The battery is found in DJI's log also when other lines fill its last 64 KiB, and a report still
+  being written is skipped.
+
+### core.settings 1.8.0
+
+- A fifth category, Info, at the foot of the rail, on one screen: the version (release, development or
+  pull request build; the SDK in the header), uptime, CPU load (busy share between refreshes, load
+  average) and free RAM; the temperatures of the CPU (the median of the SoC monitor's channels, with
+  their range), the radio and the battery (with its charge), and the fan's speed; the free space of the
+  data and vendor partitions. Home's header no longer shows version, uptime and storage. Only the
+  partitions are read while another category shows.
+- The remembered category and rows use layout 2 (five tabs); layout 1 is still read.
 
 ### core.settings 1.6.0
 

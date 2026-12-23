@@ -9,6 +9,7 @@ import { installFlat, readFlatSnapshot, rollbackFlat, sweepFlat, uninstallFlat }
 import { domainTgd, endOldLauncher } from "./flatsession.ts";
 import { bootUnconfirmed, Conn, reloadSession, setBootMode, type BootMode, type SessionOpts, type SessionResult } from "./install.ts";
 import { makePlan } from "./plan.ts";
+import { assertNoOtherMods } from "./other-mods.ts";
 import { waitHealthy } from "./session.ts";
 import { isHealthy, suspect, type TgdStatus } from "./tgd.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
@@ -101,6 +102,7 @@ export const flatBackend = (fw: FirmwareInfo): Backend => {
       const plan = await makePlan(bundle, selection, fw.version, fw.platform);
       if (opts.target === "ram") throw new Error("a RAM install is not supported on this firmware: it installs flat into /vendor");
       await opts.preflight?.();
+      await assertNoOtherMods(dev(c));
       refuseKilled(await c.status());   // the start after the install would be refused
       return withService(opts, "installing", async (run) => {
         opts.step?.("prepare");
