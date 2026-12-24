@@ -144,6 +144,7 @@ enum tg_ui_item_kind {
     TG_ITEM_HEADER,
     TG_ITEM_PICKER,
     TG_ITEM_HERO,         /* a compact live card: consecutive heroes share the row */
+    TG_ITEM_TILE,         /* a catalog card: up to three share a row, squarish */
     TG_ITEM_LIVE,         /* one line of a status list: icon, label, reading */
     TG_ITEM_ROW,          /* a slim reading: icon, label, value, tag; not selectable */
     TG_ITEM_ALERT,        /* a slim selectable line: level chip, text, time, an open chevron */
@@ -210,6 +211,8 @@ typedef struct {
     int n, sel;
     int pinned;           /* the last `pinned` items (before a trailing bar): read-only rows held at the pane's foot,
                            * above the bar, while the rows above them scroll; they scroll too if they need over half */
+    int pinned_top;       /* the first `pinned_top` items: rows held at the pane's head, while those below them scroll;
+                           * they scroll too if they need over half the content */
     const char *hint;     /* after the key hint, e.g. "BACK  close" */
     int scroll;           /* read-only content that scrolls: `sel` is how many rows are above the first shown (0
                            * while the rail has the keys) and no row is highlighted; the rail offers OK while rows are hidden below */
