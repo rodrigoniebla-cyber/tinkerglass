@@ -1,0 +1,41 @@
+{
+  "schema": 3,
+  "sdk": "^1.0.0",
+  "id": "audio_copilot",
+  "name": "Audio Co-pilot",
+  "version": "0.1.0",
+  "summary": "Buzzer cues for the flight events worth a sound: armed, home point locked, failsafe, link lost, rescue/RTH, mode changes.",
+  "description": "Listens to the Betaflight/INAV OSD the goggles already draw and sounds a short earcon on the discrete events only: failsafe, RC link lost, home point locked or lost, GPS rescue / RTH, armed/disarmed, and entry/exit of chosen flight modes. Voltage, current, RSSI and other continuous values never produce a cue: a voltage sag during freestyle is not an event. Needs Flymode on the FC's OSD (plus Warnings, on by default; Disarmed and GPS Home Dist recommended). Three queue modes control what happens when events arrive close together; failsafe and link lost are urgent and interrupt. Pure logic is host-tested; the OSD read path is a preload hook into dji_glasses for fw 01.00.1600 and has not been run on goggles yet.",
+  "authors": [
+    { "name": "rodrigoniebla" }
+  ],
+  "license": "AGPL-3.0-or-later",
+  "links": { "source": "https://github.com/tinkerglass-org/tinkerglass/tree/main/mods/audio_copilot" },
+  "platforms": { "zv902": "1.0.1600" },
+  "default": false,
+  "maturity": "alpha",
+  "capabilities": [
+    "reads the flight controller's OSD character grid from the goggles' UI after each decode",
+    "plays short piezo-buzzer cues through DJI's BuzzerManager for discrete flight events",
+    "shows a status row on the console's Home with the last cue and the queue state"
+  ],
+  "build": {
+    "preload": { "src": ["preload.c", "osc.c", "facts.c", "cues.c", "palette.c"], "libs": ["m"] }
+  },
+  "config": {
+    "enabled": { "type": "bool", "label": "Cues on", "default": true, "live": true, "help": "Play earcons for the events below." },
+    "mode_acrobatic": { "type": "bool", "label": "Mode: ACRO", "default": true, "live": true, "help": "Cue when ACRO (on Betaflight including AIR mode) is entered or left." },
+    "mode_angle": { "type": "bool", "label": "Mode: ANGLE", "default": true, "live": true, "help": "Cue when ANGLE (self-level) is entered or left." },
+    "mode_horizon": { "type": "bool", "label": "Mode: HORIZON", "default": false, "live": true, "help": "Cue when HORIZON is entered or left." },
+    "mode_turtle": { "type": "bool", "label": "Mode: TURTLE", "default": true, "live": true, "help": "Cue when TURTLE is entered or left. INAV only: Betaflight has no TURTLE mode." },
+    "armed_cues": { "type": "bool", "label": "Armed / disarmed", "default": true, "live": true, "help": "Cue when the craft arms and disarms (a disarm caused by failsafe is part of the failsafe cue)." },
+    "home_lock": { "type": "bool", "label": "Home point", "default": true, "live": true, "help": "Cue when a home point locks and when it is lost. Betaflight only (needs GPS Home Dist); INAV's Home Dist cannot tell." },
+    "home_duplicate_s": { "type": "int", "label": "Home cue repeat", "default": 30, "min": 0, "max": 300, "step": 5, "unit": "s", "help": "Minimum time between two home-point-locked cues (0 = no limit)." },
+    "quiet_s": { "type": "int", "label": "Quiet gap", "default": 2, "min": 0, "max": 30, "step": 1, "unit": "s", "help": "Minimum time between non-urgent cues; failsafe and link loss ignore it." },
+    "queue_policy": { "type": "enum", "label": "When events pile up", "default": "Skip", "options": ["Skip", "Replace", "Queue"], "live": true, "help": "Skip: a cue that arrives while one plays is dropped. Replace: it takes the single waiting slot if at least as important. Queue: up to four wait in priority order." },
+    "verify_polls": { "type": "int", "label": "Confirm readings", "default": 2, "min": 1, "max": 10, "step": 1, "help": "Polls a changed reading must hold before it counts, so a redraw glitch does not cue." },
+    "volume": { "type": "int", "label": "Cue duty", "default": 9, "min": 2, "max": 18, "step": 1, "unit": "%", "help": "Duty of the notes (loudness): 9 % is as designed, the piezo is loudest near 50 %, stock clicks are at 8 %." }
+  },
+  "home": { "order": 30, "glyph": "settings", "idle": "Off", "card": true, "footer": "Co-pilot" },
+  "page": { "status": true }
+}
